@@ -16,6 +16,17 @@ upstream's own style and language.
 
 ---
 
+## 下载
+
+在真机上验证过的整块 `vendor_boot` 镜像在 [Releases](https://github.com/ibukifuuko-arch/skyward-lapis/releases/tag/v0.5.2-lapis)，附 `SHA256SUMS`。
+
+```
+fastboot flash vendor_boot_a skyward-v0.5.2-lapis-OS3.0.307.0.WPPCNXM.img
+fastboot reboot recovery
+```
+
+槽位不是 `a` 就把后缀换掉（`fastboot getvar current-slot`）。**不要**刷 `recovery`，这台机器没有那个分区。回滚要自备**同版本**原厂 `vendor_boot.img`，发布里不含原厂镜像。
+
 ## 状态
 
 在真机上跑通并逐项验证过（2026-12-08）：
