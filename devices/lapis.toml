@@ -1,0 +1,120 @@
+[device]
+codename = "lapis"
+brand = "Xiaomi"
+model = "REDMI Note 15 Pro 5G"
+ab = true
+soc = { hans = "联发科天玑 7400-Ultra", hant = "MediaTek 天璣 7400-Ultra", en = "MediaTek Dimensity 7400-Ultra" }
+os_version_prop = "ro.mi.os.version.incremental"
+
+[display]
+# The panel's own mode, which persist.sys.miui_resolution names in the
+# system's build.prop: 1280x2772 at 520 dpi.
+width = 1280
+height = 2772
+density = 520
+diagonal = 6.83
+# Not read here: the rounded corner radius lives in the system's
+# DevicesAndroidOverlay, which the recovery does not mount. It only shapes
+# the page-turn animation, and 0 leaves the corners square.
+corner_radius = 0
+
+[modules]
+sources = ["vendor_boot", "vendor_dlkm", "vendor", "system_dlkm"]
+# The touchscreen: Novatek's NT38771 over SPI behind Xiaomi's touch layer,
+# the one touch driver the phone's own modules.load lists. xiaomi_touch_common
+# is its dependency, which modules.dep brings in with it. This phone's first
+# stage loads neither, so a recovery has to.
+load = ["nt38771"]
+
+# The TEE's nodes. Its driver makes them root's alone — /dev/tee0 and
+# /dev/teepriv0 come out root:root 0600 — while the phone's key service runs
+# as system, as its own init script has it. It cannot open the node, says
+# nothing on any stream and ends with 255 every time it is started; the
+# supplicant beside it runs as root and looks healthy, which reads as "the
+# supplicant is fine, keymint keeps crashing". Handing the nodes to system
+# is what opens the chain: keymint and gatekeeper then both stay up.
+[[owners]]
+user = "system"
+group = "system"
+mode = 0o660
+paths = ["/dev/tee0", "/dev/teepriv0"]
+
+# The supplicant of the TEE. Every phone's key service waits on it, and the
+# vendor's init scripts start it from `on fs` with an enable/start pair,
+# which a recovery runs none of. It talks to /dev/tee0 as root, so it needs
+# no owner of its own.
+[[service]]
+path = "/vendor/bin/tee-supplicant"
+user = "root"
+groups = ["root", "system"]
+
+# What the phone's own init runs once the system has finished starting, as
+# the vendor's post_boot script. Without it the kernel keeps the clusters on
+# the performance governor at their highest clock, and the phone heats up
+# while it idles.
+[[service]]
+path = "/vendor/bin/sh"
+args = ["/vendor/bin/init.mtk.post_boot.sh"]
+libraries = ["/system/lib64", "/vendor/lib64"]
+oneshot = true
+user = "root"
+groups = ["root", "system", "wakelock", "graphics"]
+
+# No init script of the phone's starts touch_report, and the controller
+# reports positions itself over the standard multitouch protocol (the input
+# device is NVTCapacitiveTouchScreen, ABS_MT), so it needs no raw-frame
+# switch of its own. Touches land with the driver alone.
+[touch]
+writes = []
+
+[partitions]
+# This phone has no odm partition of its own: its super lists odm_a, but the
+# contents are in vendor, and /vendor/etc/fstab.mt6878 mounts no odm. Skyward
+# reads the scripts of the partitions the phone has and skips the rest, as
+# init does. persist carries the calibration the radio and the camera use.
+mounted = ["persist"]
+
+# The WLAN is MediaTek's Gen4M over conninfra, without cnss2. Bringing it up
+# in a recovery was not read out of 0.5.x for this platform, and is said to
+# take a change to the lk partition, where the boot chain lives. Left out on
+# purpose: the recovery does everything else without it. What it would need:
+#   conninfra, connfem, wmt_chrdev_wifi_connac2, wlan_drv_gen4m_6878
+# [wlan]
+# modules = ["conninfra", "connfem", "wmt_chrdev_wifi_connac2", "wlan_drv_gen4m_6878"]
+# interface = "wlan0"
+# supplicant = "/vendor/bin/hw/wpa_supplicant"
+# libraries = ["/system/lib64", "/vendor/lib64"]
+# service = "android.hardware.wifi.supplicant.ISupplicant/default"
+
+# The phone vibrates through si_haptic, which Skyward's [haptics] does not
+# speak: it knows qcom-hv-haptics alone. Left out, and nothing but the
+# feedback of a touch is missing.
+
+[update]
+server = "https://update.miui.com/updates/miotaV3.php"
+
+# No [stock] section: this phone has no recovery partition to take out of an
+# update package. Its recovery ramdisk is the fragment named `recovery`
+# (type 2) in vendor_boot, which `skyward-pack fragment` reads and dresses,
+# and tools/vbrepack.py puts back. The stock build it was made from is
+# OS3.0.307.0.WPPCNXM (Android 16): that fragment is 13870220 bytes,
+# 21942016 unpacked, 646 entries.
+
+[backup]
+efs = []
+data_skipped = [
+    "vendor/tzstorage",
+    "vendor/qtee",
+    "vendor/mitee",
+    "vendor/goodix",
+    "vendor/fingerprint",
+    "vendor/fpdata",
+    "vendor/misc/mi_fp",
+]
+
+[wipe]
+logs = [
+    "/data/miuilog",
+    "/data/vendor/log",
+    "/data/vendor/tombstones",
+]

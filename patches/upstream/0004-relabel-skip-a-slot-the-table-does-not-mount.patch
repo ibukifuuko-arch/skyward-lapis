@@ -1,0 +1,27 @@
+diff --git a/crates/skyward/src/relabel.rs b/crates/skyward/src/relabel.rs
+index 2884ad1..3854964 100644
+--- a/crates/skyward/src/relabel.rs
++++ b/crates/skyward/src/relabel.rs
+@@ -3,6 +3,7 @@
+ //! as Android's restorecon looks them up.
+ 
+ use anyhow::{ensure, Context, Result};
++use skyward_block::fstab;
+ use skyward_files::Relabeling;
+ use skyward_vab::Slot;
+ use std::ffi::{c_char, c_int, c_uint, c_void, CStr, CString};
+@@ -50,6 +51,14 @@ pub fn rule_files(slot: Slot) -> Result<Vec<PathBuf>> {
+             continue;
+         }
+         let point = skyward_vab::mount_point(base);
++        // A platform may hold a partition super lists without a table entry
++        // for it: the MediaTek phone this recovery was brought to keeps no
++        // odm of its own, its files in vendor, and its super names one all
++        // the same. A partition the phone's table does not mount keeps no
++        // rules the recovery could read, and needs none of its own.
++        if fstab::partition(base)?.is_none() {
++            continue;
++        }
+         if !mounted.contains(&point) {
+             return Err(Unmounted(base.into()).into());
+         }

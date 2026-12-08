@@ -1,0 +1,161 @@
+diff --git a/crates/skyward-programs/src/description.rs b/crates/skyward-programs/src/description.rs
+index c60b2c9..2c17de7 100644
+--- a/crates/skyward-programs/src/description.rs
++++ b/crates/skyward-programs/src/description.rs
+@@ -57,7 +57,7 @@ impl Described {
+ /// phone's own programs register in the place the framework's descriptions
+ /// are read from: the directory takes a description that says it is the
+ /// phone's own there for none at all.
+-pub fn offering(names: &[String]) -> Result<String> {
++pub fn offering(names: &[String], known: &[Described]) -> Result<String> {
+     let mut out = String::from("<manifest version=\"1.0\" type=\"framework\">\n");
+     let mut told: Vec<&String> = Vec::new();
+     for name in names {
+@@ -65,9 +65,20 @@ pub fn offering(names: &[String]) -> Result<String> {
+             continue;
+         }
+         told.push(name);
+-        let service = Described::named(name)?;
++        // The version is part of what the directory reads: a description
++        // that names a service without one is taken for none of it, and
++        // the service is turned away as told of by nobody. The phone's own
++        // description gives it, and a service the recovery starts itself
++        // gives none, which reads as the first version of its package.
++        let mut service = known.iter().find(|d| d.name() == *name).cloned().unwrap_or(Described::named(name)?);
++        if service.version.is_none() {
++            service.version = Some("1".into());
++        }
+         out.push_str("    <hal format=\"aidl\">\n");
+         out.push_str(&format!("        <name>{}</name>\n", service.package));
++        if let Some(version) = &service.version {
++            out.push_str(&format!("        <version>{version}</version>\n"));
++        }
+         out.push_str(&format!("        <fqname>{}/{}</fqname>\n", service.interface, service.instance));
+         out.push_str("    </hal>\n");
+     }
+diff --git a/crates/skyward-programs/src/phone.rs b/crates/skyward-programs/src/phone.rs
+index ad4a541..bfa8120 100644
+--- a/crates/skyward-programs/src/phone.rs
++++ b/crates/skyward-programs/src/phone.rs
+@@ -193,14 +193,20 @@ impl Phone {
+     /// each once, in the order they are told of: what the phone's own
+     /// service directory takes from the programs that register them.
+     pub fn told_of(&self) -> Vec<String> {
+-        let mut names: Vec<String> = Vec::new();
++        self.described().iter().map(Described::name).collect()
++    }
++
++    /// The services of the newer kind the phone describes, each once, with
++    /// the version the phone's own description gives them: the directory
++    /// reads a service only where its description names a version.
++    pub fn described(&self) -> Vec<Described> {
++        let mut told: Vec<Described> = Vec::new();
+         for service in self.services.iter().filter(|s| s.described.kind == Kind::Aidl) {
+-            let name = service.described.name();
+-            if !names.contains(&name) {
+-                names.push(name);
++            if !told.iter().any(|d| d.name() == service.described.name()) {
++                told.push(service.described.clone());
+             }
+         }
+-        names
++        told
+     }
+ 
+     /// Where the file a script names `path` is read now; none where it is
+diff --git a/crates/skyward/src/keys.rs b/crates/skyward/src/keys.rs
+index 8cd0425..1f642a3 100644
+--- a/crates/skyward/src/keys.rs
++++ b/crates/skyward/src/keys.rs
+@@ -6,6 +6,7 @@
+ 
+ use anyhow::{Context, Result};
+ use skyward_config::Service;
++use skyward_programs::description::Described;
+ use skyward_programs::naming::{self, Does};
+ use skyward_programs::phone::{self, Partition, Phone, PARTITIONS};
+ use skyward_programs::secure::{self, Driver, Step};
+@@ -19,7 +20,7 @@ pub struct Found {
+     /// service directory takes from the programs that register them, and
+     /// what the recovery's is told of, so that each of the phone's
+     /// programs registers there all it registers on the phone.
+-    pub described: Vec<String>,
++    pub described: Vec<Described>,
+     /// What to do to use the phone's keys, in order, or why the partitions
+     /// do not say.
+     pub steps: Result<Vec<Step>>,
+@@ -41,7 +42,7 @@ pub fn found(slot: skyward_vab::Slot, libraries: Option<&Path>) -> Result<Found>
+         name(&unnamed)?;
+         phone = read(slot, libraries)?;
+     }
+-    Ok(Found { described: phone.told_of(), steps: secure::steps(&phone) })
++    Ok(Found { described: phone.described(), steps: secure::steps(&phone) })
+ }
+ 
+ /// The phone as the partitions of the slot's installed system describe it,
+@@ -55,7 +56,14 @@ fn read(slot: skyward_vab::Slot, libraries: Option<&Path>) -> Result<Phone> {
+     let mut partitions = Vec::new();
+     for name in PARTITIONS {
+         let named = format!("{name}{}", slot.suffix());
+-        let partition = mounted.iter().find(|m| m.partition == named).with_context(|| format!("{named} is not mounted"))?;
++        // A phone need not have every partition init reads: this one carries
++        // no odm at all, its vendor holds what odm holds elsewhere. Init on
++        // such a phone reads the scripts of the partitions it has, so the
++        // recovery does too instead of giving up on the keys.
++        let Some(partition) = mounted.iter().find(|m| m.partition == named) else {
++            skyward_sys::kmsg(&format!("{named} is not mounted, the phone has no such partition: its scripts are left unread"))?;
++            continue;
++        };
+         partitions.push(Partition::mounted(name, &partition.mount_point));
+     }
+     Phone::read(partitions, properties, libraries)
+diff --git a/crates/skyward/src/main.rs b/crates/skyward/src/main.rs
+index 81bd240..94dc718 100644
+--- a/crates/skyward/src/main.rs
++++ b/crates/skyward/src/main.rs
+@@ -601,9 +601,9 @@ fn bring_up(cfg: &DeviceConfig, slot: skyward_vab::Slot, found: Result<keys::Fou
+     // the directory is told of all the phone describes, as the phone's
+     // own is.
+     let mut told = registering.clone();
+-    told.extend(described.into_iter().filter(|name| !registering.contains(name)));
++    told.extend(described.iter().map(|d| d.name()).filter(|name| !registering.contains(name)));
+     if !told.is_empty() {
+-        secure::publish_descriptions(&told)?;
++        secure::publish_descriptions(&told, &described)?;
+         skyward_sys::kmsg(&format!("the service directory is told of {} of the phone's own services", told.len()))?;
+     }
+     let libraries = secure::libraries()?;
+diff --git a/crates/skyward/src/secure.rs b/crates/skyward/src/secure.rs
+index deefa91..785f9a3 100644
+--- a/crates/skyward/src/secure.rs
++++ b/crates/skyward/src/secure.rs
+@@ -202,7 +202,7 @@ fn image(file: &Path) -> Result<(u64, u64)> {
+ /// description of one program or in the one a whole partition shares, and
+ /// the directory reads the whole of its description directory at once, so
+ /// that one file it cannot make sense of leaves it describing nothing.
+-pub fn publish_descriptions(wanted: &[String]) -> Result<()> {
++pub fn publish_descriptions(wanted: &[String], known: &[skyward_programs::description::Described]) -> Result<()> {
+     let into = Path::new(RECOVERY_DESCRIPTIONS);
+     fs::create_dir_all(into).with_context(|| format!("make {}", into.display()))?;
+     // Both directories read these as the users their init scripts name,
+@@ -225,7 +225,7 @@ pub fn publish_descriptions(wanted: &[String]) -> Result<()> {
+         told.extend(services.iter().map(skyward_programs::description::Described::name));
+     }
+     let untold: Vec<String> = wanted.iter().filter(|name| !told.contains(name)).cloned().collect();
+-    fs::write(&to, skyward_programs::description::offering(&untold)?).with_context(|| format!("write {}", to.display()))?;
++    fs::write(&to, skyward_programs::description::offering(&untold, known)?).with_context(|| format!("write {}", to.display()))?;
+     fs::set_permissions(&to, std::os::unix::fs::PermissionsExt::from_mode(0o644)).with_context(|| format!("let every user read {}", to.display()))?;
+     let rewritten = say_framework(into)?;
+     // The directory reads the descriptions once and keeps to them, so one
+@@ -237,7 +237,10 @@ pub fn publish_descriptions(wanted: &[String]) -> Result<()> {
+     // The first it does not know described settles that it starts again.
+     let mut unknown = false;
+     for name in wanted {
+-        if !skyward_binder::service::declared(&binder, name).with_context(|| format!("ask the service directory whether it knows {name} described"))? {
++        let described = skyward_binder::service::declared(&binder, name)
++            .with_context(|| format!("ask the service directory whether it knows {name} described"))?;
++        skyward_sys::kmsg(&format!("the directory says {name} described={described}"))?;
++        if !described {
+             unknown = true;
+             break;
+         }

@@ -1,0 +1,3 @@
+# 刷入验证过的镜像。镜像本身不进仓库，见 Release。
+# 回滚：把原厂 vendor_boot.img 刷回 vendor_boot_a。
+b112fbd70981a95c5abfd18823f340a5598d2144b6c63ecac70908fa5bc05048  vendor_boot_skyward_v15.img

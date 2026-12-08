@@ -1,0 +1,128 @@
+# Skyward for the REDMI Note 15 Pro 5G (`lapis`)
+
+Skyward is an Android recovery written in Rust by [kirklin](https://github.com/kirklin/skyward).
+This repository is how it was brought to the REDMI Note 15 Pro 5G — codename `lapis`,
+MediaTek MT6878 (Dimensity 7400-Ultra), Android 16, HyperOS OS3.0.307.0.WPPCNXM.
+
+The phone has no `recovery` partition. Its recovery ramdisk is a fragment named `recovery`
+inside `vendor_boot` (boot image header v4), so Skyward is packed into that fragment and
+`vendor_boot` is flashed instead — the boot chain itself is never touched. **`/data`
+decrypts**: the partition is `dm-default-key`-encrypted with a key the TEE's key service
+unwraps, and the phone's own files read back. Wi-Fi is deliberately left out; on this
+platform it is said to need a change to `lk`, where the boot chain lives.
+
+Everything below is Chinese; the patches and `devices/lapis.toml` are written in the
+upstream's own style and language.
+
+---
+
+## 状态
+
+在真机上跑通并逐项验证过（2026-12-08）：
+
+| 项 | 状态 |
+|---|---|
+| 启动 / 显示 / 触摸 | 可用。背光走 `/sys/class/leds/lcd-backlight`，触摸是 Novatek NT38771 |
+| `/data` 解密 | **可用**。dm-default-key + TEE 解出的 key，用户 0 的文件也打开 |
+| adb root / MTP / 文件管理 | 可用 |
+| 刷包 / 分区备份与恢复 | 可用 |
+| 格式化 data | 未验证。`/metadata` 在 recovery 里是只读的，重写 key 那一步会失败 |
+| Wi-Fi | 未做，也不打算做 |
+| 振动 | 没有。`si_haptic` 不属于上游 `[haptics]` 认识的那套 |
+| Skyward 自更新 | 不可用。上游写 `recovery` 分区，这台没有 |
+
+## 这台机器的形状
+
+| 分区 | 情况 |
+|---|---|
+| `recovery` | **不存在** |
+| `boot_a` | v4，kernel 16.5 MB，ramdisk 为 0（GKI） |
+| `init_boot_a` | v4，kernel 0，ramdisk 3.5 MB（一阶段 init，不是 recovery） |
+| `vendor_boot_a` | v4，64 MB；分片表两项：`platform` 29.8 MB + `recovery` 13.87 MB |
+| 分片压缩 | lz4 legacy（`02 21 4C 18`），不是 lz4 frame |
+| `rescue` | 128 MB，全零 |
+
+两个分片的关系是这次移植的关键：内核按 `platform` → `recovery` 的顺序解压，后者覆盖
+前者。而**原厂的 `system/bin/recovery` 在 `platform` 分片里**，`recovery` 分片只有
+fastbootd 和图片资源。所以装扮时不能只做替换，得允许新增（见 `0006` 号 patch）。
+
+## 目录
+
+```
+devices/lapis.toml     设备配置，注释里写了每个值的来源
+docs/lapis.md          移植全过程：七轮启动修复、binder 副本、密钥链、解密
+docs/upstream.md       给维护者：哪些改动是通用的、哪些只属于这台机器
+patches/upstream/      6 个可以提给上游的 patch，互相独立
+patches/local/         2 个只在本机成立的补丁，不要原样提交（原因见目录内 README）
+tools/                 vendor_boot 拆包/重打包、ramdisk 注入、VINTF 收集
+out/SHA256SUMS         验证过的镜像校验和
+```
+
+`tools/vbrepack.py` 是这套东西的地基：它重排分片表、重算 `vendor_ramdisk_size`、按页
+对齐 dtb 与 table、同步更新 vbmeta 与 AVB footer 里的偏移量，并有 `--selftest` 做逐字节
+自检（在原厂镜像上通过）。
+
+## 复现
+
+前置：解锁 BL、Rust 1.100.0、NDK r29、`cargo-ndk`、一份原厂 `vendor_boot.img`。
+
+```bash
+git clone https://github.com/kirklin/skyward.git && cd skyward
+git apply /path/to/skyward-lapis/patches/upstream/*.patch
+cp /path/to/skyward-lapis/devices/lapis.toml devices/
+
+# 1. 编译（recovery 服务 + 打包器 + 静态的 system-init）
+bash /path/to/skyward-lapis/tools/build.sh
+
+# 2. 抽出原厂的 recovery 分片
+python3 tools/vbrepack.py --stock vendor_boot_a.img --extract recovery --out frag.bin
+
+# 3. 装扮这个分片
+target/release/skyward-pack fragment \
+  --stock frag.bin \
+  --binary target/aarch64-linux-android/release/skyward \
+  --system-init target/system-init/aarch64-linux-android/release/system-init \
+  --config devices/lapis.toml \
+  --font resources/fonts/MiSansVF.ttf \
+  --mono resources/fonts/KirkMono-Regular.ttf \
+  --mono-license resources/fonts/KirkMono-OFL.txt \
+  --out frag_skyward.bin
+
+# 4. 装回 vendor_boot
+python3 tools/vbrepack.py --stock vendor_boot_a.img \
+  --replace recovery --ramdisk frag_skyward.bin --out vendor_boot_skyward.img
+
+# 5. 刷入当前槽位
+fastboot flash vendor_boot_a vendor_boot_skyward.img
+fastboot reboot recovery
+```
+
+原厂字体 20 MB，必须子集化，否则装扮后的分片放不进 64 MB 的 `vendor_boot`。
+
+## 已知问题
+
+1. **`/metadata` 在 recovery 里只读**。读 key 没问题，但「格式化 data」要往
+   `/metadata/vold/metadata_encryption/` 重写 key，那条路会失败。要做 factory reset
+   得先重挂 `rw`，或让 Skyward 按 `formattable` 自己走一遍。
+2. **不要在 recovery 里连续折腾 USB**。这台机器上，连着跑 `adb shell` 里会创建 TEE
+   会话的命令（比如手动敲 `skyward keymint`），USB gadget 会消失到 `lsusb` 都看不见，
+   只能长按电源。一次做一件事，做完等它自己稳。
+3. 第一次进 recovery 时 `keymint` 会先崩几次再稳住，那是 `tee-supplicant` 还没起完成；
+   `/skyward/run/` 下有每个程序自己的 stderr。
+
+## 与上游的关系
+
+基于 `kirklin/skyward` 的 **v0.5.2**（2026-12-06）。6 个 patch 是通用的，对现有 23 个
+机型也成立；2 个是本机专用的绕法，说明和正确做法都写在 `patches/local/README.md`。
+逐条：见 `docs/upstream.md`。
+
+## 许可
+
+GPL-3.0-or-later，与上游一致。`devices/lapis.toml` 与 `patches/` 都是上游代码的衍生
+作品。镜像一旦分发，对应源码也要能拿到——就是本仓库加上游那棵树。
+
+## 风险
+
+改 `vendor_boot` 会让那个分区的 AVB footer 失配。解锁的机器照常启动，但这属于
+「解锁才敢用」的操作，且**没有原作者或本仓库的任何担保**。刷之前先把原厂
+`vendor_boot.img` 存好，回滚就是把它刷回去。

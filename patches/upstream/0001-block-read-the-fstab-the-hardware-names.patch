@@ -1,0 +1,63 @@
+diff --git a/crates/skyward-block/src/fstab.rs b/crates/skyward-block/src/fstab.rs
+index f75cbad..b84f6b0 100644
+--- a/crates/skyward-block/src/fstab.rs
++++ b/crates/skyward-block/src/fstab.rs
+@@ -4,9 +4,46 @@
+ use anyhow::{Context, Result};
+ use std::path::{Path, PathBuf};
+ 
+-/// Where the phone's own partitions keep the table.
++/// Where the phones this recovery was made on keep the table: the Qualcomm
++/// ones, under a name of their own.
+ pub const FILES: [&str; 2] = ["/vendor/etc/fstab.qcom", "/odm/etc/fstab.qcom"];
+ 
++/// The tables to read, in order: the Qualcomm ones, then the one the phone's
++/// hardware names, which phones of other platforms keep — a MediaTek phone
++/// whose `ro.hardware` says `mt6878` keeps `/vendor/etc/fstab.mt6878`.
++fn files() -> Vec<String> {
++    let mut out: Vec<String> = FILES.iter().map(|f| (*f).to_string()).collect();
++    if let Some(hardware) = hardware() {
++        out.push(format!("/vendor/etc/fstab.{hardware}"));
++        out.push(format!("/odm/etc/fstab.{hardware}"));
++    }
++    out
++}
++
++#[cfg(target_os = "android")]
++unsafe extern "C" {
++    fn __system_property_get(name: *const libc::c_char, value: *mut libc::c_char) -> libc::c_int;
++}
++
++/// The phone's hardware, as `ro.hardware` says it.
++#[cfg(target_os = "android")]
++fn hardware() -> Option<String> {
++    let name = std::ffi::CString::new("ro.hardware").ok()?;
++    let mut value = [0 as libc::c_char; libc::PROP_VALUE_MAX as usize];
++    let len = unsafe { __system_property_get(name.as_ptr(), value.as_mut_ptr()) };
++    if len <= 0 {
++        return None;
++    }
++    let text = unsafe { std::ffi::CStr::from_ptr(value.as_ptr()) }.to_string_lossy().into_owned();
++    (!text.is_empty()).then_some(text)
++}
++
++/// Hosts have no property area.
++#[cfg(not(target_os = "android"))]
++fn hardware() -> Option<String> {
++    None
++}
++
+ /// One filesystem the phone knows about.
+ #[derive(Debug, Clone, PartialEq, Eq)]
+ pub struct Entry {
+@@ -54,8 +91,8 @@ pub fn entries(text: &str) -> Vec<Entry> {
+ /// Every entry of the phone's own table, read from wherever the table is.
+ fn table() -> Result<Vec<Entry>> {
+     let mut out = Vec::new();
+-    for file in FILES {
+-        let text = match std::fs::read_to_string(file) {
++    for file in files() {
++        let text = match std::fs::read_to_string(&file) {
+             Ok(text) => text,
+             Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+             Err(e) => return Err(e).with_context(|| format!("read {file}")),

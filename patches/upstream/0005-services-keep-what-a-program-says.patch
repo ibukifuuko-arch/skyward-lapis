@@ -1,0 +1,21 @@
+diff --git a/crates/skyward/src/services.rs b/crates/skyward/src/services.rs
+index addcc9b..4af2bc5 100644
+--- a/crates/skyward/src/services.rs
++++ b/crates/skyward/src/services.rs
+@@ -448,7 +448,15 @@ fn run(s: &Service, who: &Credentials, given: &Given) -> Result<String> {
+ /// searched after those it is given here.
+ fn command(s: &Service, who: &Credentials, given: &Given, handed: &[(String, OwnedFd)]) -> Command {
+     let mut cmd = Command::new(&s.path);
+-    cmd.args(&s.args).current_dir("/").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
++    // What the program says of itself goes to a file of its own under the
++    // recovery's run folder, where a failure can be read afterwards: a
++    // service that ends at once says why only on its own error stream.
++    let said = s.path.rsplit('/').next().map(|n| std::fs::File::create(format!("/skyward/run/{n}.log")));
++    let said = match said {
++        Some(Ok(file)) => Stdio::from(file),
++        _ => Stdio::null(),
++    };
++    cmd.args(&s.args).current_dir("/").stdin(Stdio::null()).stdout(Stdio::null()).stderr(said);
+     let mut libraries = s.libraries.clone();
+     for (name, value) in &given.environment {
+         match name == LIBRARY_PATH {

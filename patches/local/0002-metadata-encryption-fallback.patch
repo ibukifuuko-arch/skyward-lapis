@@ -1,0 +1,24 @@
+diff --git a/crates/skyward-crypto/src/encryption.rs b/crates/skyward-crypto/src/encryption.rs
+index c5b9a3b..b5b3e84 100644
+--- a/crates/skyward-crypto/src/encryption.rs
++++ b/crates/skyward-crypto/src/encryption.rs
+@@ -52,6 +52,19 @@ pub fn whole(entries: &[Entry]) -> Result<Option<(&Entry, Encryption)>> {
+             return Ok(Some((entry, encryption)));
+         }
+     }
++    // Some phones — MediaTek's of this generation among them — leave the whole
++    // partition's encryption to vold and say so nowhere: the entry keeps a
++    // directory for the key and `latemount`, and that is all. The directory
++    // holds the key the way the key service wrapped it (encrypted_key,
++    // keymaster_key_blob, secdiscardable, version), which is the default
++    // cipher read back as a plain key for the storage hardware.
++    for entry in entries {
++        let late = entry.extras.iter().any(|e| e == "latemount");
++        if late && entry.extra("keydirectory").is_some() {
++            let cipher = "aes-xts-plain64".to_string();
++            return Ok(Some((entry, Encryption { cipher, wrapped: false })));
++        }
++    }
+     Ok(None)
+ }
+ 

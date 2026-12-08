@@ -1,0 +1,70 @@
+diff --git a/crates/skyward/src/ui.rs b/crates/skyward/src/ui.rs
+index 06374c8..c7ef464 100644
+--- a/crates/skyward/src/ui.rs
++++ b/crates/skyward/src/ui.rs
+@@ -92,18 +92,7 @@ struct Backlight {
+ 
+ impl Backlight {
+     fn open() -> Result<Self> {
+-        let mut dirs: Vec<PathBuf> = fs::read_dir("/sys/class/backlight")
+-            .context("read /sys/class/backlight")?
+-            .map(|e| e.map(|e| e.path()))
+-            .collect::<std::io::Result<_>>()?;
+-        dirs.sort();
+-        // Qualcomm panels expose panel0-backlight; take it when present.
+-        let dir = dirs
+-            .iter()
+-            .find(|d| d.file_name().is_some_and(|n| n == "panel0-backlight"))
+-            .or(dirs.first())
+-            .ok_or_else(|| anyhow!("no backlight device"))?
+-            .clone();
++        let (dir, qualcomm) = Self::find()?;
+         let read = |name: &str| -> Result<u32> {
+             fs::read_to_string(dir.join(name))
+                 .with_context(|| format!("read {}/{name}", dir.display()))?
+@@ -111,11 +100,44 @@ impl Backlight {
+                 .parse()
+                 .with_context(|| format!("parse {name}"))
+         };
+-        let top = normal_max(read("max_brightness")?)?;
++        let max = read("max_brightness")?;
++        // A Qualcomm panel says in the device tree where its normal maximum
++        // sits in its range; the MediaTek panel of a phone of another
++        // platform keeps no such node, and its whole range is the slider's.
++        let top = if qualcomm { normal_max(max)? } else { max };
+         let level = read("brightness")?;
+         Ok(Backlight { path: dir.join("brightness"), top, level })
+     }
+ 
++    /// The backlight node, and whether it is a Qualcomm panel's. A Qualcomm
++    /// phone's driver makes `/sys/class/backlight`; a MediaTek phone keeps
++    /// its own among the LEDs, as `lcd-backlight`.
++    fn find() -> Result<(PathBuf, bool)> {
++        let nodes = |at: &str| -> Vec<PathBuf> {
++            let Ok(entries) = fs::read_dir(at) else { return Vec::new() };
++            let mut out: Vec<PathBuf> = entries.filter_map(|e| e.ok()).map(|e| e.path()).collect();
++            out.sort();
++            out
++        };
++        let panels = nodes("/sys/class/backlight");
++        // Qualcomm panels expose panel0-backlight; take it when present.
++        let panel = panels
++            .iter()
++            .find(|d| d.file_name().is_some_and(|n| n == "panel0-backlight"))
++            .or(panels.first());
++        if let Some(dir) = panel {
++            return Ok((dir.clone(), true));
++        }
++        let leds = nodes("/sys/class/leds");
++        let led = leds
++            .iter()
++            .find(|d| d.file_name().is_some_and(|n| n.to_string_lossy().ends_with("backlight")));
++        match led {
++            Some(dir) => Ok((dir.clone(), false)),
++            None => Err(anyhow!("no backlight device")),
++        }
++    }
++
+     /// Light the panel at `level` of its normal maximum, or turn it off
+     /// with `None`. The file is written only when the raw level changes.
+     fn show(&mut self, level: Option<f32>) -> Result<()> {
