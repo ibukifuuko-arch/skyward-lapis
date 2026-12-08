@@ -20,12 +20,24 @@ upstream's own style and language.
 
 在真机上验证过的整块 `vendor_boot` 镜像在 [Releases](https://github.com/ibukifuuko-arch/skyward-lapis/releases/tag/v0.5.2-lapis)，附 `SHA256SUMS`。
 
+这台是 Virtual A/B（`ro.virtual_ab.enabled=true`，`vendor_boot_a` / `vendor_boot_b` 各一份），
+系统这次跑在 `a`、下次可能在 `b`，槽位要现读，不能写死：
+
 ```
-fastboot flash vendor_boot_a skyward-v0.5.2-lapis-OS3.0.307.0.WPPCNXM.img
+fastboot getvar current-slot
+fastboot flash vendor_boot_<a 或 b> skyward-v0.5.2-lapis-OS3.0.307.0.WPPCNXM.img
 fastboot reboot recovery
 ```
 
-槽位不是 `a` 就把后缀换掉（`fastboot getvar current-slot`）。**不要**刷 `recovery`，这台机器没有那个分区。回滚要自备**同版本**原厂 `vendor_boot.img`，发布里不含原厂镜像。
+- 有 OTA 在等合并时（`fastboot getvar snapshot-update-status` 返回 `snapshot` 或 `merging`），
+  下次重启会切到另一个槽，刷当前槽等于白刷。等它进系统合并完再刷。
+- 两个槽都刷只在一个前提下成立：两边 `ro.build.version.incremental` 都是
+  `OS3.0.307.0.WPPCNXM`。镜像的 `platform` 分片是原厂的（`system/bin/recovery`、`init.rc`），
+  配另一版系统会解不开 `/data`。
+- OTA 切槽之后 Skyward 就不在新槽里了，得重刷。
+
+**不要**刷 `recovery`，这台机器没有那个分区。回滚要自备**同版本**原厂 `vendor_boot.img`，
+发布里不含原厂镜像。
 
 ## 状态
 
