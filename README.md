@@ -29,8 +29,9 @@ fastboot flash vendor_boot_<a 或 b> skyward-v0.5.2-lapis-OS3.0.307.0.WPPCNXM.im
 fastboot reboot recovery
 ```
 
-- 有 OTA 在等合并时（`fastboot getvar snapshot-update-status` 返回 `snapshot` 或 `merging`），
-  下次重启会切到另一个槽，刷当前槽等于白刷。等它进系统合并完再刷。
+- `fastboot getvar snapshot-update-status` 在这台的 bootloader 上回空值（`is-userspace: no`，
+  答话的不是 fastbootd），不能当依据。判断有没有待合并的 OTA 看系统里的 `/metadata/ota/state`，
+  0 字节就是没有。有的话重启会切槽，刷当前槽等于白刷。
 - 两个槽都刷只在一个前提下成立：两边 `ro.build.version.incremental` 都是
   `OS3.0.307.0.WPPCNXM`。镜像的 `platform` 分片是原厂的（`system/bin/recovery`、`init.rc`），
   配另一版系统会解不开 `/data`。
