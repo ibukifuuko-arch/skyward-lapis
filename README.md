@@ -29,9 +29,9 @@ fastboot flash vendor_boot_<a 或 b> skyward-v0.5.2-lapis-OS3.0.307.0.WPPCNXM.im
 fastboot reboot recovery
 ```
 
-- `fastboot getvar snapshot-update-status` 在这台的 bootloader 上回空值（`is-userspace: no`，
-  答话的不是 fastbootd），不能当依据。判断有没有待合并的 OTA 看系统里的 `/metadata/ota/state`，
-  0 字节就是没有。有的话重启会切槽，刷当前槽等于白刷。
+- 有没有待合并的 OTA，只有 fastbootd 问得出来：`fastboot reboot fastboot`，再
+  `fastboot getvar snapshot-update-status`（`none` / `snapshot` / `merging`）。bootloader 里同一个
+  变量回空值。真有的话重启会切槽，刷当前槽等于白刷。fastbootd 里也能直接刷 `vendor_boot`。
 - 两个槽都刷只在一个前提下成立：两边 `ro.build.version.incremental` 都是
   `OS3.0.307.0.WPPCNXM`。镜像的 `platform` 分片是原厂的（`system/bin/recovery`、`init.rc`），
   配另一版系统会解不开 `/data`。
@@ -50,6 +50,7 @@ fastboot reboot recovery
 | `/data` 解密 | **可用**。dm-default-key + TEE 解出的 key，用户 0 的文件也打开 |
 | adb root / MTP / 文件管理 | 可用 |
 | 刷包 / 分区备份与恢复 | 可用 |
+| fastbootd | 可用。`fastboot reboot fastboot` 进得去，`snapshot-update-status` 在那边才有值 |
 | 格式化 data | 未验证。`/metadata` 在 recovery 里是只读的，重写 key 那一步会失败 |
 | Wi-Fi | 未做，也不打算做 |
 | 振动 | 没有。`si_haptic` 不属于上游 `[haptics]` 认识的那套 |
