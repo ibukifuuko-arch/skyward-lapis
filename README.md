@@ -145,11 +145,11 @@ fastboot reboot recovery
 
 ## 许可
 
-GPL-3.0-or-later，与上游一致。`devices/lapis.toml` 与 `patches/` 都是上游代码的衍生
-作品。镜像一旦分发，对应源码也要能拿到——就是本仓库加上游那棵树。
+GPL-3.0-or-later，与上游一致。devices/lapis.toml 与 patches/ 两个目录都是上游代码的
+衍生作品。镜像一旦分发，对应源码也要能拿到——就是本仓库加上游那棵树。
 
 ## 风险
 
-改 `vendor_boot` 会让那个分区的 AVB footer 失配。解锁的机器照常启动，但这属于
+改 vendor_boot 会让那个分区的 AVB footer 失配。解锁的机器照常启动，但这属于
 「解锁才敢用」的操作，且**没有原作者或本仓库的任何担保**。刷之前先把原厂
-`vendor_boot.img` 存好，回滚就是把它刷回去。
+vendor_boot.img 存好，回滚就是把它刷回去。
