@@ -2,75 +2,75 @@
 
 这几个是让本机镜像能跑起来、或者只对本机有意义的东西，但**不要原样提交给上游**。原因和正确做法都写在下面。
 
-## `0001-binder-mark-syst.patch`
+## 0001-binder-mark-syst.patch
 
-`skyward-binder/src/parcel.rs` 的 `HEADER` 从 `RECO` 改成 `SYST`。
+skyward-binder/src/parcel.rs 的 HEADER 从 RECO 改成 SYST。
 
-这台机器的 `/system/lib64/libbinder.so` 是 **system 副本**（反汇编确认三处常量都是
-`SYST`），上游填的 `RECO` 必然触发 `Mixing copies of libbinder` + `SIGABRT`。
+这台机器的 /system/lib64/libbinder.so 是 **system 副本**（反汇编确认三处常量都是
+SYST），上游填的 RECO 必然触发 Mixing copies of libbinder + SIGABRT。
 
-**为什么不能提**：现有 23 个骁龙机型的 recovery 副本还在等 `RECO`，硬改会把它们全部
+**为什么不能提**：现有 23 个骁龙机型的 recovery 副本还在等 RECO，硬改会把它们全部
 弄坏。
 
-**正确做法**：`[device]` 加字段（默认 `reco`，这台写 `syst`），或者启动时从实际加载的
-`libbinder.so` 里读那 4 个字节。
+**正确做法**：[device] 加字段（默认 reco，这台写 syst），或者启动时从实际加载的
+libbinder.so 里读那 4 个字节。
 
-有了配置项之后，`tools/patch-libbinder.py`（二进制改原厂库）也可以删——那是绕开问题。
+有了配置项之后，tools/patch-libbinder.py（二进制改原厂库）也可以删——那是绕开问题。
 
-## `0002-metadata-encryption-fallback.patch`
+## 0002-metadata-encryption-fallback.patch
 
-`skyward-crypto/src/encryption.rs::whole()` 末尾加兜底：fstab 里没有
-`metadata_encryption`、但同时有 `keydirectory` 和 `latemount` 的，按 `aes-xts-plain64`
+skyward-crypto/src/encryption.rs::whole() 末尾加兜底：fstab 里没有
+metadata_encryption、但同时有 keydirectory 和 latemount 的，按 aes-xts-plain64
 算整盘加密。
 
-这台机器的 fstab 就是这样：整盘加密交给 vold，fstab 只留 key 目录和 `latemount`。
-key 目录里 `encrypted_key`(92) / `keymaster_key_blob`(219) / `secdiscardable`(16384) /
-`version`(1) 四件齐全，正是 `StoredKey::load()` 认的布局。
+这台机器的 fstab 就是这样：整盘加密交给 vold，fstab 只留 key 目录和 latemount。
+key 目录里 encrypted_key(92) / keymaster_key_blob(219) / secdiscardable(16384) /
+version(1) 四件齐全，正是 StoredKey::load() 认的布局。
 
-**为什么不能提**：纯 FBE 设备的 fstab 里 `keydirectory` 也是常客（FBE 的 keymaster key
+**为什么不能提**：纯 FBE 设备的 fstab 里 keydirectory 也是常客（FBE 的 keymaster key
 就存那儿），这个判据会把它们全部误判成整盘加密，然后挂不上。
 
-**正确做法**：加运行期证据——key 目录里真的存在 `encrypted_key` 才算。上游 issue #70
+**正确做法**：加运行期证据——key 目录里真的存在 encrypted_key 才算。上游 issue #70
 （未加密 data 被误判）的结论出来之后再定形态。
 
-## `0004-lock-screen-over-the-pages.patch`
+## 0004-lock-screen-over-the-pages.patch
 
 熄屏后先出锁屏（时间、日期、触摸解锁），再进主页；充电线插上时充电界面盖在锁屏
-之上。`locked` 在 `wake()`/`wake_for()` 里置位，`compose()` 在 `charge < 1.0` 分支
-里画锁屏，`tick` 在锁屏时不调暗。新增 `skyward-ui/src/lock.rs`，15 个语言的文案一起进。
+之上。locked 在 wake()/wake_for() 里置位，compose() 在 charge < 1.0 分支
+里画锁屏，tick 在锁屏时不调暗。新增 skyward-ui/src/lock.rs，15 个语言的文案一起进。
 
 交互上定死了三条，都有测试守着：
 
-- **只有用户自己的手才上锁**。`wake()` 用于触摸/按键唤醒；充电线插上、安装器需要
-  用户选择、擦除结束等由程序点亮屏幕的场合一律走 `wake_for(now, false)`，不锁屏，
+- **只有用户自己的手才上锁**。wake() 用于触摸/按键唤醒；充电线插上、安装器需要
+  用户选择、擦除结束等由程序点亮屏幕的场合一律走 wake_for(now, false)，不锁屏，
   否则用户得先解锁才能看到结果。
 - **锁屏只吃触摸和非电源键**。第一下触摸只解锁、不触发按钮；电源键照常熄屏（带
   振动 tick）；音量键、返回键什么也不做，也不解锁。
-- **锁屏下没有点亮任何控件**（`lit_on()` 直接返回 `None`），所以电源键不会误触
+- **锁屏下没有点亮任何控件**（lit_on() 直接返回 None），所以电源键不会误触
   锁屏底下的按钮。
 
 **为什么不能提**：这是给这台机器加的功能，上游 recovery 没有锁屏这个概念，交互
 约定（第一下触摸只解锁、不触发按钮）与上游的"点亮即用"不同。
 
-## `0005-wallpaper-behind-the-home-page.patch`
+## 0005-wallpaper-behind-the-home-page.patch
 
-主页背后铺一张 `/skyward/wallpaper.png`，滚动时**壁纸不动**，卡片半透明透出图片。
+主页背后铺一张 /skyward/wallpaper.png，滚动时**壁纸不动**，卡片半透明透出图片。
 
-关键点：壁纸**不能**画进页面画布——`draw_rows()` 是按不同滚动位置分段懒绘制并缓存
-的，壁纸按页面坐标烘进去必然跟着滚。正确做法是 `pages::walled()` 返回全透明画布，
-`draw.rs::paint_page()` 里先用 `Wallpaper::paint()` 铺整屏，再用 `Canvas::lay_rows()`
-把页面按 alpha 叠上去。`Canvas::veil()` 只在壁纸平均亮度不够（浅色主题 <150、深色
+关键点：壁纸**不能**画进页面画布——draw_rows() 是按不同滚动位置分段懒绘制并缓存
+的，壁纸按页面坐标烘进去必然跟着滚。正确做法是 pages::walled() 返回全透明画布，
+draw.rs::paint_page() 里先用 Wallpaper::paint() 铺整屏，再用 Canvas::lay_rows()
+把页面按 alpha 叠上去。Canvas::veil() 只在壁纸平均亮度不够（浅色主题 <150、深色
 主题 >105）时蒙一层主题色，保证文字可读。
 
-`lay_rows()` 的合成做了同色段批量处理（卡片整行同色），整屏 1280×2772 一帧约
-10.5ms，比逐像素 `blend_px` 快 40%。
+lay_rows() 的合成做了同色段批量处理（卡片整行同色），整屏 1280×2772 一帧约
+10.5ms，比逐像素 blend_px 快 40%。
 
-**为什么不能提**：壁纸是设备级素材，上游不该带图；`set_wallpaper()` 是通用 API，
-但 `ramdisk::WALLPAPER` 和打包进 ramdisk 的 PNG 属于本机配置。
+**为什么不能提**：壁纸是设备级素材，上游不该带图；set_wallpaper() 是通用 API，
+但 ramdisk::WALLPAPER 和打包进 ramdisk 的 PNG 属于本机配置。
 
 ## 应用顺序
 
-`upstream/0002` 的内容已经包含在 `local/0003` 里（同一个 backlight 改动），
+upstream/0002 的内容已经包含在 local/0003 里（同一个 backlight 改动），
 **两个不能都打**，按下面的顺序：
 
 ```bash
@@ -83,5 +83,5 @@ git apply patches/local/0004-*.patch
 git apply patches/local/0005-*.patch
 ```
 
-这个顺序已在干净的 `v0.5.2` (f1a8297) 上验证：全部干净应用，`cargo check -p
+这个顺序已在干净的 v0.5.2 (f1a8297) 上验证：全部干净应用，`cargo check -p
 skyward-ui -p skyward` 通过，结果与出镜像用的源码树逐字节一致。

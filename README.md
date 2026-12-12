@@ -1,27 +1,27 @@
-# Skyward for the REDMI Note 15 Pro 5G (`lapis`)
+# Skyward for the REDMI Note 15 Pro 5G (lapis)
 
 Skyward is an Android recovery written in Rust by [kirklin](https://github.com/kirklin/skyward).
-This repository is how it was brought to the REDMI Note 15 Pro 5G — codename `lapis`,
+This repository is how it was brought to the REDMI Note 15 Pro 5G — codename lapis,
 MediaTek MT6878 (Dimensity 7400-Ultra), Android 16, HyperOS OS3.0.307.0.WPPCNXM.
 
-The phone has no `recovery` partition. Its recovery ramdisk is a fragment named `recovery`
-inside `vendor_boot` (boot image header v4), so Skyward is packed into that fragment and
-`vendor_boot` is flashed instead — the boot chain itself is never touched. **`/data`
-decrypts**: the partition is `dm-default-key`-encrypted with a key the TEE's key service
+The phone has no recovery partition. Its recovery ramdisk is a fragment named recovery
+inside vendor_boot (boot image header v4), so Skyward is packed into that fragment and
+vendor_boot is flashed instead — the boot chain itself is never touched. **/data
+decrypts**: the partition is dm-default-key-encrypted with a key the TEE's key service
 unwraps, and the phone's own files read back. Wi-Fi is deliberately left out; on this
-platform it is said to need a change to `lk`, where the boot chain lives.
+platform it is said to need a change to lk, where the boot chain lives.
 
-Everything below is Chinese; the patches and `devices/lapis.toml` are written in the
+Everything below is Chinese; the patches and devices/lapis.toml are written in the
 upstream's own style and language.
 
 ---
 
 ## 下载
 
-在真机上验证过的整块 `vendor_boot` 镜像在 [Releases](https://github.com/ibukifuuko-arch/skyward-lapis/releases/tag/v0.5.2-lapis)，附 `SHA256SUMS`。
+在真机上验证过的整块 vendor_boot 镜像在 [Releases](https://github.com/ibukifuuko-arch/skyward-lapis/releases/tag/v0.5.2-lapis)，附 SHA256SUMS。
 
-这台是 Virtual A/B（`ro.virtual_ab.enabled=true`，`vendor_boot_a` / `vendor_boot_b` 各一份），
-系统这次跑在 `a`、下次可能在 `b`，槽位要现读，不能写死：
+这台是 Virtual A/B（ro.virtual_ab.enabled=true，vendor_boot_a / vendor_boot_b 各一份），
+系统这次跑在 a、下次可能在 b，槽位要现读，不能写死：
 
 ```
 fastboot getvar current-slot
@@ -29,15 +29,15 @@ fastboot flash vendor_boot_<a 或 b> skyward-v0.5.2-lapis-OS3.0.307.0.WPPCNXM.im
 fastboot reboot recovery
 ```
 
-- 有没有待合并的 OTA，只有 fastbootd 问得出来：`fastboot reboot fastboot`，再
-  `fastboot getvar snapshot-update-status`（`none` / `snapshot` / `merging`）。bootloader 里同一个
-  变量回空值。真有的话重启会切槽，刷当前槽等于白刷。fastbootd 里也能直接刷 `vendor_boot`。
-- 两个槽都刷只在一个前提下成立：两边 `ro.build.version.incremental` 都是
-  `OS3.0.307.0.WPPCNXM`。镜像的 `platform` 分片是原厂的（`system/bin/recovery`、`init.rc`），
-  配另一版系统会解不开 `/data`。
+- 有没有待合并的 OTA，只有 fastbootd 问得出来：fastboot reboot fastboot，再
+  fastboot getvar snapshot-update-status（none / snapshot / merging）。bootloader 里同一个
+  变量回空值。真有的话重启会切槽，刷当前槽等于白刷。fastbootd 里也能直接刷 vendor_boot。
+- 两个槽都刷只在一个前提下成立：两边 ro.build.version.incremental 都是
+  OS3.0.307.0.WPPCNXM。镜像的 platform 分片是原厂的（system/bin/recovery、init.rc），
+  配另一版系统会解不开 /data。
 - OTA 切槽之后 Skyward 就不在新槽里了，得重刷。
 
-**不要**刷 `recovery`，这台机器没有那个分区。回滚要自备**同版本**原厂 `vendor_boot.img`，
+**不要**刷 recovery，这台机器没有那个分区。回滚要自备**同版本**原厂 vendor_boot.img，
 发布里不含原厂镜像。
 
 ## 状态
@@ -46,32 +46,32 @@ fastboot reboot recovery
 
 | 项 | 状态 |
 |---|---|
-| 启动 / 显示 / 触摸 | 可用。背光走 `/sys/class/leds/lcd-backlight`，触摸是 Novatek NT38771 |
-| `/data` 解密 | **可用**。dm-default-key + TEE 解出的 key，用户 0 的文件也打开 |
+| 启动 / 显示 / 触摸 | 可用。背光走 /sys/class/leds/lcd-backlight，触摸是 Novatek NT38771 |
+| /data 解密 | **可用**。dm-default-key + TEE 解出的 key，用户 0 的文件也打开 |
 | adb root / MTP / 文件管理 | 可用 |
 | 刷包 / 分区备份与恢复 | 可用 |
-| fastbootd | 可用。`fastboot reboot fastboot` 进得去，`snapshot-update-status` 在那边才有值 |
-| 格式化 data | 未验证。`/metadata` 在 recovery 里是只读的，重写 key 那一步会失败 |
+| fastbootd | 可用。fastboot reboot fastboot 进得去，snapshot-update-status 在那边才有值 |
+| 格式化 data | 未验证。/metadata 在 recovery 里是只读的，重写 key 那一步会失败 |
 | Wi-Fi | 未做，也不打算做 |
-| 振动 | **可用**。`si_haptic` 说内核 force-feedback 接口（`/dev/input/event3`），点击播芯片预置的 4 号波形 |
-| Skyward 自更新 | 不可用。上游写 `recovery` 分区，这台没有 |
+| 振动 | **可用**。si_haptic 说内核 force-feedback 接口（/dev/input/event3），点击播芯片预置的 4 号波形 |
+| Skyward 自更新 | 不可用。上游写 recovery 分区，这台没有 |
 | 锁屏 | 可用。熄屏后点亮先出时间/日期，触摸解锁；电源键照常熄屏 |
-| 壁纸 | 可用。`/skyward/wallpaper.png`，滚动时不动，卡片半透明透出图片 |
+| 壁纸 | 可用。/skyward/wallpaper.png，滚动时不动，卡片半透明透出图片 |
 
 ## 这台机器的形状
 
 | 分区 | 情况 |
 |---|---|
-| `recovery` | **不存在** |
-| `boot_a` | v4，kernel 16.5 MB，ramdisk 为 0（GKI） |
-| `init_boot_a` | v4，kernel 0，ramdisk 3.5 MB（一阶段 init，不是 recovery） |
-| `vendor_boot_a` | v4，64 MB；分片表两项：`platform` 29.8 MB + `recovery` 13.87 MB |
-| 分片压缩 | lz4 legacy（`02 21 4C 18`），不是 lz4 frame |
-| `rescue` | 128 MB，全零 |
+| recovery | **不存在** |
+| boot_a | v4，kernel 16.5 MB，ramdisk 为 0（GKI） |
+| init_boot_a | v4，kernel 0，ramdisk 3.5 MB（一阶段 init，不是 recovery） |
+| vendor_boot_a | v4，64 MB；分片表两项：platform 29.8 MB + recovery 13.87 MB |
+| 分片压缩 | lz4 legacy（02 21 4C 18），不是 lz4 frame |
+| rescue | 128 MB，全零 |
 
-两个分片的关系是这次移植的关键：内核按 `platform` → `recovery` 的顺序解压，后者覆盖
-前者。而**原厂的 `system/bin/recovery` 在 `platform` 分片里**，`recovery` 分片只有
-fastbootd 和图片资源。所以装扮时不能只做替换，得允许新增（见 `0006` 号 patch）。
+两个分片的关系是这次移植的关键：内核按 platform → recovery 的顺序解压，后者覆盖
+前者。而**原厂的 system/bin/recovery 在 platform 分片里**，recovery 分片只有
+fastbootd 和图片资源。所以装扮时不能只做替换，得允许新增（见 0006 号 patch）。
 
 ## 目录
 
@@ -85,13 +85,13 @@ tools/                 vendor_boot 拆包/重打包、ramdisk 注入、VINTF 收
 out/SHA256SUMS         验证过的镜像校验和
 ```
 
-`tools/vbrepack.py` 是这套东西的地基：它重排分片表、重算 `vendor_ramdisk_size`、按页
-对齐 dtb 与 table、同步更新 vbmeta 与 AVB footer 里的偏移量，并有 `--selftest` 做逐字节
+tools/vbrepack.py 是这套东西的地基：它重排分片表、重算 vendor_ramdisk_size、按页
+对齐 dtb 与 table、同步更新 vbmeta 与 AVB footer 里的偏移量，并有 --selftest 做逐字节
 自检（在原厂镜像上通过）。
 
 ## 复现
 
-前置：解锁 BL、Rust 1.100.0、NDK r29、`cargo-ndk`、一份原厂 `vendor_boot.img`。
+前置：解锁 BL、Rust 1.100.0、NDK r29、cargo-ndk、一份原厂 vendor_boot.img。
 
 ```bash
 git clone https://github.com/kirklin/skyward.git && cd skyward
@@ -124,24 +124,24 @@ fastboot flash vendor_boot_a vendor_boot_skyward.img
 fastboot reboot recovery
 ```
 
-原厂字体 20 MB，必须子集化，否则装扮后的分片放不进 64 MB 的 `vendor_boot`。
+原厂字体 20 MB，必须子集化，否则装扮后的分片放不进 64 MB 的 vendor_boot。
 
 ## 已知问题
 
-1. **`/metadata` 在 recovery 里只读**。读 key 没问题，但「格式化 data」要往
-   `/metadata/vold/metadata_encryption/` 重写 key，那条路会失败。要做 factory reset
-   得先重挂 `rw`，或让 Skyward 按 `formattable` 自己走一遍。
-2. **不要在 recovery 里连续折腾 USB**。这台机器上，连着跑 `adb shell` 里会创建 TEE
-   会话的命令（比如手动敲 `skyward keymint`），USB gadget 会消失到 `lsusb` 都看不见，
+1. **/metadata 在 recovery 里只读**。读 key 没问题，但「格式化 data」要往
+   /metadata/vold/metadata_encryption/ 重写 key，那条路会失败。要做 factory reset
+   得先重挂 rw，或让 Skyward 按 formattable 自己走一遍。
+2. **不要在 recovery 里连续折腾 USB**。这台机器上，连着跑 adb shell 里会创建 TEE
+   会话的命令（比如手动敲 skyward keymint），USB gadget 会消失到 lsusb 都看不见，
    只能长按电源。一次做一件事，做完等它自己稳。
-3. 第一次进 recovery 时 `keymint` 会先崩几次再稳住，那是 `tee-supplicant` 还没起完成；
-   `/skyward/run/` 下有每个程序自己的 stderr。
+3. 第一次进 recovery 时 keymint 会先崩几次再稳住，那是 tee-supplicant 还没起完成；
+   /skyward/run/ 下有每个程序自己的 stderr。
 
 ## 与上游的关系
 
-基于 `kirklin/skyward` 的 **v0.5.2**（2026-12-06）。7 个 patch 是通用的，对现有 23 个
-机型也成立；5 个是本机专用的绕法，说明和正确做法都写在 `patches/local/README.md`。
-逐条：见 `docs/upstream.md`。
+基于 kirklin/skyward 的 **v0.5.2**（2026-12-06）。7 个 patch 是通用的，对现有 23 个
+机型也成立；5 个是本机专用的绕法，说明和正确做法都写在 patches/local/README.md。
+逐条：见 docs/upstream.md。
 
 ## 许可
 
