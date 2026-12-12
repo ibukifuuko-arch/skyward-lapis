@@ -79,7 +79,7 @@ fastbootd 和图片资源。所以装扮时不能只做替换，得允许新增�
 devices/lapis.toml     设备配置，注释里写了每个值的来源
 docs/lapis.md          移植全过程：七轮启动修复、binder 副本、密钥链、解密
 docs/upstream.md       给维护者：哪些改动是通用的、哪些只属于这台机器
-patches/upstream/      7 个可以提给上游的 patch，互相独立
+patches/upstream/      8 个可以提给上游的 patch，互相独立
 patches/local/         5 个只在本机成立的补丁，不要原样提交（原因见目录内 README）
 tools/                 vendor_boot 拆包/重打包、ramdisk 注入、VINTF 收集
 out/SHA256SUMS         验证过的镜像校验和
@@ -139,7 +139,7 @@ fastboot reboot recovery
 
 ## 与上游的关系
 
-基于 kirklin/skyward 的 **v0.5.2**（2026-12-06）。7 个 patch 是通用的，对现有 23 个
+基于 kirklin/skyward 的 **v0.5.2**（2026-12-06）。8 个 patch 是通用的，对现有 23 个
 机型也成立；5 个是本机专用的绕法，说明和正确做法都写在 patches/local/README.md。
 逐条：见 docs/upstream.md。
 

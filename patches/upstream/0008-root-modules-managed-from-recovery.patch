@@ -1,0 +1,1121 @@
+diff --git a/Cargo.lock b/Cargo.lock
+index 749d0ff..361d595 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -2790,6 +2790,7 @@ dependencies = [
+  "serde_json",
+  "skyward-info",
+  "skyward-install",
++ "skyward-modules",
+  "skyward-net",
+  "skyward-systems",
+  "skyward-vab",
+diff --git a/crates/skyward-modules/src/lib.rs b/crates/skyward-modules/src/lib.rs
+index ec33ac9..06f6059 100644
+--- a/crates/skyward-modules/src/lib.rs
++++ b/crates/skyward-modules/src/lib.rs
+@@ -4,6 +4,7 @@ use std::fs;
+ use std::path::{Path, PathBuf};
+ 
+ pub mod modprobe;
++pub mod root;
+ 
+ /// Where a module source's files are in the recovery: the vendor_boot
+ /// ramdisk's modules under /lib/modules, the vendor_dlkm and vendor
+diff --git a/tmp/port/crates/skyward-modules/src/root.rs b/crates/skyward-modules/src/root.rs
+new file mode 100644
+index 0000000..d6f642a
+--- /dev/null
++++ b/crates/skyward-modules/src/root.rs
+@@ -0,0 +1,288 @@
++//! Recovery-side management of directory-based KernelSU and Magisk modules.
++
++use anyhow::{Context, Result, ensure};
++use std::collections::BTreeMap;
++use std::ffi::CString;
++use std::fs::File;
++use std::io::{ErrorKind, Read};
++use std::os::fd::{AsRawFd, FromRawFd};
++use std::os::unix::fs::OpenOptionsExt;
++use std::path::Path;
++
++const PROP_LIMIT: u64 = 64 * 1024;
++
++/// A module and the status its manager will use the next time Android starts.
++#[derive(Clone, Debug, PartialEq, Eq)]
++pub struct Module {
++    pub id: String,
++    pub name: String,
++    pub disabled: bool,
++    pub remove: bool,
++    pub editable: bool,
++}
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum Change {
++    Enable,
++    Disable,
++    Remove,
++    UndoRemove,
++}
++
++fn valid_id(id: &str) -> bool {
++    !id.is_empty() && id.len() <= 128 && id != "." && id != ".." && id.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
++}
++
++/// Directory descriptors pin the module tree across all marker operations.
++/// Neither module directories, property files nor markers follow symlinks.
++struct Dir(File);
++
++impl Dir {
++    fn open(path: &Path) -> std::io::Result<Self> {
++        let file = File::options()
++            .read(true)
++            .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
++            .open(path)?;
++        Ok(Self(file))
++    }
++
++    fn file(&self, name: &str, flags: i32) -> std::io::Result<File> {
++        let name = CString::new(name).map_err(std::io::Error::other)?;
++        let fd = unsafe { libc::openat(self.0.as_raw_fd(), name.as_ptr(), flags | libc::O_NOFOLLOW | libc::O_CLOEXEC, 0o600) };
++        if fd < 0 {
++            return Err(std::io::Error::last_os_error());
++        }
++        Ok(unsafe { File::from_raw_fd(fd) })
++    }
++
++    fn child(&self, name: &str) -> std::io::Result<Self> {
++        self.file(name, libc::O_RDONLY | libc::O_DIRECTORY).map(Self)
++    }
++
++    fn flag(&self, name: &str) -> Result<bool> {
++        match self.file(name, libc::O_RDONLY | libc::O_NONBLOCK) {
++            Ok(file) => {
++                ensure!(file.metadata()?.is_file(), "{name} is not a regular marker file");
++                Ok(true)
++            }
++            Err(e) if e.kind() == ErrorKind::NotFound => Ok(false),
++            Err(e) => Err(e).with_context(|| format!("read module marker {name}")),
++        }
++    }
++
++    fn mark(&self, name: &str, present: bool) -> Result<()> {
++        if self.flag(name)? == present {
++            return Ok(());
++        }
++        if present {
++            let file = self.file(name, libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL)?;
++            file.sync_all()?;
++        } else {
++            let name = CString::new(name)?;
++            ensure!(
++                unsafe { libc::unlinkat(self.0.as_raw_fd(), name.as_ptr(), 0) } == 0,
++                "remove marker: {}",
++                std::io::Error::last_os_error()
++            );
++        }
++        self.0.sync_all()?;
++        Ok(())
++    }
++
++    fn properties(&self) -> Result<BTreeMap<String, String>> {
++        let file = self.file("module.prop", libc::O_RDONLY | libc::O_NONBLOCK)?;
++        ensure!(file.metadata()?.is_file(), "module.prop is not a regular file");
++        let mut text = String::new();
++        file.take(PROP_LIMIT + 1).read_to_string(&mut text)?;
++        ensure!(text.len() as u64 <= PROP_LIMIT, "module.prop is too large");
++        Ok(text
++            .lines()
++            .filter_map(|line| {
++                let line = line.trim();
++                if line.starts_with('#') {
++                    return None;
++                }
++                let (name, value) = line.split_once('=')?;
++                Some((name.trim().to_owned(), value.trim().to_owned()))
++            })
++            .collect())
++    }
++
++    fn names(&self) -> Result<Vec<String>> {
++        let mut names = Vec::new();
++        for entry in std::fs::read_dir(format!("/proc/self/fd/{}", self.0.as_raw_fd()))? {
++            let entry = entry?;
++            let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
++                continue;
++            };
++            if valid_id(&name) {
++                names.push(name);
++            }
++        }
++        Ok(names)
++    }
++}
++
++fn optional_child(dir: &Dir, name: &str) -> Result<Option<Dir>> {
++    match dir.child(name) {
++        Ok(dir) => Ok(Some(dir)),
++        Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
++        Err(e) => Err(e).with_context(|| format!("open {name} without following links")),
++    }
++}
++
++/// A module whose early-boot files are cached may still run after a marker
++/// changes. Recovery leaves those caches and the modules they affect alone.
++fn has_boot_cache(metadata: &Path) -> Result<bool> {
++    for root in ["vold/ksu", "watchdog/ksu", "ksu"] {
++        let dir = match Dir::open(&metadata.join(root)) {
++            Ok(dir) => dir,
++            Err(e) if e.kind() == ErrorKind::NotFound => continue,
++            Err(e) => return Err(e).context("open KernelSU boot cache"),
++        };
++        match dir.file("modules.rc", libc::O_RDONLY | libc::O_NONBLOCK) {
++            Ok(file) => {
++                let data = file.metadata()?;
++                ensure!(data.is_file(), "KernelSU modules.rc is not a regular file");
++                // The manager can leave an empty or whitespace-only file.
++                // A larger file is treated as an active cache without reading it all.
++                let mut contents = Vec::new();
++                file.take(PROP_LIMIT + 1).read_to_end(&mut contents)?;
++                if contents.len() as u64 > PROP_LIMIT || contents.iter().any(|byte| !byte.is_ascii_whitespace()) {
++                    return Ok(true);
++                }
++            }
++            Err(e) if e.kind() == ErrorKind::NotFound => {}
++            Err(e) => return Err(e).context("read KernelSU modules.rc"),
++        }
++        if let Some(preinit) = optional_child(&dir, "preinit")? && !preinit.names()?.is_empty() {
++            return Ok(true);
++        }
++    }
++    Ok(false)
++}
++
++fn editable(adb: &Path, root: &Dir, dir: &Dir, id: &str, has_cache: bool) -> Result<bool> {
++    if has_cache || ["ksu/modules.img", "ksu/modules_update.img", "modules.img"].iter().any(|p| adb.join(p).exists()) {
++        return Ok(false);
++    }
++    let pending = match optional_child(root, "modules_update")? {
++        Some(staged) => optional_child(&staged, id)?.is_some(),
++        None => false,
++    };
++    Ok(!pending && !dir.flag("update")? && optional_child(dir, "initrc")?.is_none() && optional_child(dir, "preinit")?.is_none())
++}
++
++fn read_module(adb: &Path, root: &Dir, dir: &Dir, id: &str, cached: bool) -> Result<Module> {
++    let props = dir.properties()?;
++    ensure!(props.get("id").is_some_and(|value| value == id), "module.prop id differs from directory {id}");
++    Ok(Module {
++        id: id.to_owned(),
++        name: props.get("name").filter(|name| !name.is_empty()).map(|name| name.chars().take(128).collect()).unwrap_or_else(|| id.to_owned()),
++        disabled: dir.flag("disable")?,
++        remove: dir.flag("remove")?,
++        editable: editable(adb, root, dir, id, cached)?,
++    })
++}
++
++/// List the active module directories under a mounted data partition.
++pub fn list(adb: &Path, metadata: &Path) -> Result<Vec<Module>> {
++    let root = match Dir::open(adb) {
++        Ok(dir) => dir,
++        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
++        Err(e) => return Err(e).context("open the root managers' directory"),
++    };
++    let Some(modules) = optional_child(&root, "modules")? else { return Ok(Vec::new()) };
++    let cached = has_boot_cache(metadata)?;
++    let mut ids = modules.names()?;
++    ids.sort_unstable();
++    let mut catalog = Vec::new();
++    for id in ids {
++        // A damaged entry should not prevent the user from managing other modules.
++        let entry = modules.child(&id).map_err(anyhow::Error::from).and_then(|dir| read_module(adb, &root, &dir, &id, cached));
++        if let Ok(module) = entry {
++            catalog.push(module);
++        }
++    }
++    Ok(catalog)
++}
++
++/// Change one manager marker, without running any installed module code.
++pub fn change(adb: &Path, metadata: &Path, id: &str, choice: Change) -> Result<()> {
++    ensure!(valid_id(id), "invalid module id");
++    let root = Dir::open(adb)?;
++    let dir = root.child("modules")?.child(id)?;
++    let module = read_module(adb, &root, &dir, id, has_boot_cache(metadata)?)?;
++    ensure!(module.editable, "module {id} has an update or early-boot state managed by Android");
++    ensure!(choice != Change::Enable || !module.remove, "cancel the pending removal before enabling {id}");
++    let (marker, present) = match choice {
++        Change::Enable => ("disable", false),
++        Change::Disable => ("disable", true),
++        Change::Remove => ("remove", true),
++        Change::UndoRemove => ("remove", false),
++    };
++    dir.mark(marker, present).with_context(|| format!("change {marker} for {id}"))
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use std::fs;
++    use std::os::unix::fs::symlink;
++
++    fn fixture() -> (tempfile::TempDir, std::path::PathBuf, std::path::PathBuf) {
++        let temp = tempfile::tempdir().unwrap();
++        let adb = temp.path().join("adb");
++        let module = adb.join("modules/demo");
++        fs::create_dir_all(&module).unwrap();
++        fs::write(module.join("module.prop"), "id=demo\nname=Demo module\n").unwrap();
++        let metadata = temp.path().join("metadata");
++        (temp, adb, metadata)
++    }
++
++    #[test]
++    fn markers_are_reversible_and_do_not_remove_module_files() {
++        let (_temp, adb, metadata) = fixture();
++        let modules = adb.join("modules/demo");
++        assert_eq!(list(&adb, &metadata).unwrap()[0].name, "Demo module");
++        change(&adb, &metadata, "demo", Change::Disable).unwrap();
++        change(&adb, &metadata, "demo", Change::Disable).unwrap();
++        assert!(list(&adb, &metadata).unwrap()[0].disabled);
++        change(&adb, &metadata, "demo", Change::Remove).unwrap();
++        assert!(list(&adb, &metadata).unwrap()[0].remove);
++        assert!(change(&adb, &metadata, "demo", Change::Enable).is_err());
++        change(&adb, &metadata, "demo", Change::UndoRemove).unwrap();
++        change(&adb, &metadata, "demo", Change::Enable).unwrap();
++        assert!(!modules.join("disable").exists() && !modules.join("remove").exists());
++        assert!(modules.join("module.prop").is_file());
++    }
++
++    #[test]
++    fn a_replaced_or_cached_module_is_listed_but_not_written() {
++        let (_temp, adb, metadata) = fixture();
++        let pending = adb.join("modules_update/demo");
++        fs::create_dir_all(&pending).unwrap();
++        assert!(!list(&adb, &metadata).unwrap()[0].editable);
++        assert!(change(&adb, &metadata, "demo", Change::Disable).is_err());
++        fs::remove_dir(pending).unwrap();
++        let cache = metadata.join("vold/ksu");
++        fs::create_dir_all(&cache).unwrap();
++        fs::write(cache.join("modules.rc"), "service demo /example").unwrap();
++        assert!(!list(&adb, &metadata).unwrap()[0].editable);
++        assert!(change(&adb, &metadata, "demo", Change::Remove).is_err());
++        assert!(!adb.join("modules/demo/remove").exists());
++    }
++
++    #[test]
++    fn module_directories_and_marker_files_do_not_follow_symlinks() {
++        let (temp, adb, metadata) = fixture();
++        let target = temp.path().join("outside");
++        fs::write(&target, "keep").unwrap();
++        symlink(&target, adb.join("modules/demo/disable")).unwrap();
++        symlink(adb.join("modules/demo"), adb.join("modules/linked")).unwrap();
++        assert!(change(&adb, &metadata, "linked", Change::Disable).is_err());
++        assert!(change(&adb, &metadata, "demo", Change::Enable).is_err());
++        assert_eq!(fs::read_to_string(target).unwrap(), "keep");
++        assert!(change(&adb, &metadata, "../outside", Change::Disable).is_err());
++    }
++}
+diff --git a/crates/skyward-ui/Cargo.toml b/crates/skyward-ui/Cargo.toml
+index 0ce7fc4..8b73a3a 100644
+--- a/crates/skyward-ui/Cargo.toml
++++ b/crates/skyward-ui/Cargo.toml
+@@ -30,6 +30,7 @@ serde = { workspace = true }
+ serde_json = "1.0.154"
+ skyward-info = { path = "../skyward-info" }
+ skyward-install = { path = "../skyward-install" }
++skyward-modules = { path = "../skyward-modules" }
+ skyward-net = { path = "../skyward-net" }
+ skyward-systems = { path = "../skyward-systems" }
+ skyward-vab = { path = "../skyward-vab" }
+diff --git a/crates/skyward-ui/locales/de.toml b/crates/skyward-ui/locales/de.toml
+index 9ad285b..406933b 100644
+--- a/crates/skyward-ui/locales/de.toml
++++ b/crates/skyward-ui/locales/de.toml
+@@ -1381,3 +1381,17 @@ usb_drive_format = "Nutze einen USB-Stick, der mit FAT32 oder exFAT formatiert i
+ 
+ [lock]
+ unlock = "Entsperren"
++
++
++[root_modules]
++title = "Root-Module"
++empty = "Keine installierten Module gefunden"
++status = "Status"
++enabled = "Aktiviert"
++disabled = "Deaktiviert"
++pending = "Entfernung ausstehend"
++enable = "Aktivieren"
++disable = "Deaktivieren"
++remove = "Beim nächsten Start entfernen"
++undo_remove = "Entfernung abbrechen"
++read_only = "Dieses Modul kann in der Recovery nur angezeigt werden."
+diff --git a/crates/skyward-ui/locales/en.toml b/crates/skyward-ui/locales/en.toml
+index 5432734..fe68343 100644
+--- a/crates/skyward-ui/locales/en.toml
++++ b/crates/skyward-ui/locales/en.toml
+@@ -1547,3 +1547,17 @@ usb_drive_format = "Use a USB drive formatted as FAT32 or exFAT. {why}"
+ 
+ [lock]
+ unlock = "Touch to unlock"
++
++
++[root_modules]
++title = "Root modules"
++empty = "No installed modules found"
++status = "Status"
++enabled = "Enabled"
++disabled = "Disabled"
++pending = "Removal pending"
++enable = "Enable"
++disable = "Disable"
++remove = "Remove on next boot"
++undo_remove = "Cancel removal"
++read_only = "This module can only be viewed in recovery."
+diff --git a/crates/skyward-ui/locales/es.toml b/crates/skyward-ui/locales/es.toml
+index bd5c663..a4fcf40 100644
+--- a/crates/skyward-ui/locales/es.toml
++++ b/crates/skyward-ui/locales/es.toml
+@@ -1388,3 +1388,17 @@ usb_drive_format = "Usa una unidad USB con formato FAT32 o exFAT. {why}"
+ 
+ [lock]
+ unlock = "Toca para desbloquear"
++
++
++[root_modules]
++title = "Módulos root"
++empty = "No se encontraron módulos instalados"
++status = "Estado"
++enabled = "Activado"
++disabled = "Desactivado"
++pending = "Eliminación pendiente"
++enable = "Activar"
++disable = "Desactivar"
++remove = "Eliminar en el próximo inicio"
++undo_remove = "Cancelar eliminación"
++read_only = "Este módulo solo se puede ver en la recuperación."
+diff --git a/crates/skyward-ui/locales/fr.toml b/crates/skyward-ui/locales/fr.toml
+index e7d8b98..d76bb2e 100644
+--- a/crates/skyward-ui/locales/fr.toml
++++ b/crates/skyward-ui/locales/fr.toml
+@@ -1388,3 +1388,17 @@ usb_drive_format = "Utilisez une clé USB formatée en FAT32 ou exFAT. {why}"
+ 
+ [lock]
+ unlock = "Touchez pour déverrouiller"
++
++
++[root_modules]
++title = "Modules root"
++empty = "Aucun module installé trouvé"
++status = "État"
++enabled = "Activé"
++disabled = "Désactivé"
++pending = "Suppression en attente"
++enable = "Activer"
++disable = "Désactiver"
++remove = "Supprimer au prochain démarrage"
++undo_remove = "Annuler la suppression"
++read_only = "Ce module peut uniquement être consulté dans la récupération."
+diff --git a/crates/skyward-ui/locales/id.toml b/crates/skyward-ui/locales/id.toml
+index ae2f23a..0c526bb 100644
+--- a/crates/skyward-ui/locales/id.toml
++++ b/crates/skyward-ui/locales/id.toml
+@@ -1374,3 +1374,17 @@ usb_drive_format = "Gunakan drive USB berformat FAT32 atau exFAT. {why}"
+ 
+ [lock]
+ unlock = "Sentuh untuk membuka"
++
++
++[root_modules]
++title = "Modul root"
++empty = "Tidak ada modul terpasang"
++status = "Status"
++enabled = "Aktif"
++disabled = "Nonaktif"
++pending = "Menunggu penghapusan"
++enable = "Aktifkan"
++disable = "Nonaktifkan"
++remove = "Hapus saat mulai ulang"
++undo_remove = "Batalkan penghapusan"
++read_only = "Modul ini hanya dapat dilihat di pemulihan."
+diff --git a/crates/skyward-ui/locales/it.toml b/crates/skyward-ui/locales/it.toml
+index ef98f7a..6bd62ea 100644
+--- a/crates/skyward-ui/locales/it.toml
++++ b/crates/skyward-ui/locales/it.toml
+@@ -1388,3 +1388,17 @@ usb_drive_format = "Usa un'unità USB formattata in FAT32 o exFAT. {why}"
+ 
+ [lock]
+ unlock = "Tocca per sbloccare"
++
++
++[root_modules]
++title = "Moduli root"
++empty = "Nessun modulo installato"
++status = "Stato"
++enabled = "Attivo"
++disabled = "Disattivato"
++pending = "Rimozione in attesa"
++enable = "Attiva"
++disable = "Disattiva"
++remove = "Rimuovi al prossimo avvio"
++undo_remove = "Annulla rimozione"
++read_only = "Questo modulo è di sola lettura nel ripristino."
+diff --git a/crates/skyward-ui/locales/ja.toml b/crates/skyward-ui/locales/ja.toml
+index 3e1a32a..906bde5 100644
+--- a/crates/skyward-ui/locales/ja.toml
++++ b/crates/skyward-ui/locales/ja.toml
+@@ -1374,3 +1374,17 @@ usb_drive_format = "FAT32 または exFAT でフォーマットした USB ドラ
+ 
+ [lock]
+ unlock = "タッチしてロック解除"
++
++
++[root_modules]
++title = "root モジュール"
++empty = "インストール済みのモジュールがありません"
++status = "状態"
++enabled = "有効"
++disabled = "無効"
++pending = "削除待ち"
++enable = "有効にする"
++disable = "無効にする"
++remove = "次回起動時に削除"
++undo_remove = "削除を取り消す"
++read_only = "このモジュールはリカバリーでは表示のみ可能です。"
+diff --git a/crates/skyward-ui/locales/pl.toml b/crates/skyward-ui/locales/pl.toml
+index c4ffe5d..8f523fc 100644
+--- a/crates/skyward-ui/locales/pl.toml
++++ b/crates/skyward-ui/locales/pl.toml
+@@ -1395,3 +1395,17 @@ usb_drive_format = "Użyj dysku USB sformatowanego jako FAT32 lub exFAT. {why}"
+ 
+ [lock]
+ unlock = "Dotknij, aby odblokować"
++
++
++[root_modules]
++title = "Moduły root"
++empty = "Nie znaleziono zainstalowanych modułów"
++status = "Stan"
++enabled = "Włączony"
++disabled = "Wyłączony"
++pending = "Oczekuje na usunięcie"
++enable = "Włącz"
++disable = "Wyłącz"
++remove = "Usuń przy następnym uruchomieniu"
++undo_remove = "Anuluj usunięcie"
++read_only = "Ten moduł można tylko wyświetlić w trybie odzyskiwania."
+diff --git a/crates/skyward-ui/locales/pt-BR.toml b/crates/skyward-ui/locales/pt-BR.toml
+index 5af425c..5d2a697 100644
+--- a/crates/skyward-ui/locales/pt-BR.toml
++++ b/crates/skyward-ui/locales/pt-BR.toml
+@@ -1388,3 +1388,17 @@ usb_drive_format = "Use um drive USB formatado em FAT32 ou exFAT. {why}"
+ 
+ [lock]
+ unlock = "Toque para desbloquear"
++
++
++[root_modules]
++title = "Módulos root"
++empty = "Nenhum módulo instalado encontrado"
++status = "Estado"
++enabled = "Ativado"
++disabled = "Desativado"
++pending = "Remoção pendente"
++enable = "Ativar"
++disable = "Desativar"
++remove = "Remover na próxima inicialização"
++undo_remove = "Cancelar remoção"
++read_only = "Este módulo só pode ser exibido na recuperação."
+diff --git a/crates/skyward-ui/locales/ru.toml b/crates/skyward-ui/locales/ru.toml
+index 0283a28..891422c 100644
+--- a/crates/skyward-ui/locales/ru.toml
++++ b/crates/skyward-ui/locales/ru.toml
+@@ -1395,3 +1395,17 @@ usb_drive_format = "Используйте USB-накопитель, отфор
+ 
+ [lock]
+ unlock = "Коснитесь, чтобы разблокировать"
++
++
++[root_modules]
++title = "Модули root"
++empty = "Установленные модули не найдены"
++status = "Состояние"
++enabled = "Включён"
++disabled = "Отключён"
++pending = "Ожидает удаления"
++enable = "Включить"
++disable = "Отключить"
++remove = "Удалить при следующем запуске"
++undo_remove = "Отменить удаление"
++read_only = "Этот модуль можно только просмотреть в режиме восстановления."
+diff --git a/crates/skyward-ui/locales/tr.toml b/crates/skyward-ui/locales/tr.toml
+index 7bbfc6f..fc9b781 100644
+--- a/crates/skyward-ui/locales/tr.toml
++++ b/crates/skyward-ui/locales/tr.toml
+@@ -1381,3 +1381,17 @@ usb_drive_format = "FAT32 veya exFAT olarak biçimlendirilmiş bir USB bellek ku
+ 
+ [lock]
+ unlock = "Kilidi açmak için dokunun"
++
++
++[root_modules]
++title = "Root modülleri"
++empty = "Yüklü modül bulunamadı"
++status = "Durum"
++enabled = "Etkin"
++disabled = "Devre dışı"
++pending = "Kaldırma bekleniyor"
++enable = "Etkinleştir"
++disable = "Devre dışı bırak"
++remove = "Sonraki başlatmada kaldır"
++undo_remove = "Kaldırmayı iptal et"
++read_only = "Bu modül kurtarma ortamında yalnızca görüntülenebilir."
+diff --git a/crates/skyward-ui/locales/uk.toml b/crates/skyward-ui/locales/uk.toml
+index 1de1d89..169f2be 100644
+--- a/crates/skyward-ui/locales/uk.toml
++++ b/crates/skyward-ui/locales/uk.toml
+@@ -1395,3 +1395,17 @@ usb_drive_format = "Використовуйте USB-накопичувач, в
+ 
+ [lock]
+ unlock = "Торкніться, щоб розблокувати"
++
++
++[root_modules]
++title = "Модулі root"
++empty = "Встановлених модулів не знайдено"
++status = "Стан"
++enabled = "Увімкнено"
++disabled = "Вимкнено"
++pending = "Очікує на видалення"
++enable = "Увімкнути"
++disable = "Вимкнути"
++remove = "Видалити під час наступного запуску"
++undo_remove = "Скасувати видалення"
++read_only = "Цей модуль можна лише переглядати в режимі відновлення."
+diff --git a/crates/skyward-ui/locales/vi.toml b/crates/skyward-ui/locales/vi.toml
+index 9e727d6..b173300 100644
+--- a/crates/skyward-ui/locales/vi.toml
++++ b/crates/skyward-ui/locales/vi.toml
+@@ -1381,3 +1381,17 @@ usb_drive_format = "Hãy dùng ổ USB định dạng FAT32 hoặc exFAT. {why}"
+ 
+ [lock]
+ unlock = "Chạm để mở khóa"
++
++
++[root_modules]
++title = "Mô-đun root"
++empty = "Không tìm thấy mô-đun đã cài"
++status = "Trạng thái"
++enabled = "Đã bật"
++disabled = "Đã tắt"
++pending = "Chờ gỡ cài đặt"
++enable = "Bật"
++disable = "Tắt"
++remove = "Gỡ khi khởi động lại"
++undo_remove = "Hủy gỡ cài đặt"
++read_only = "Chỉ có thể xem mô-đun này trong chế độ khôi phục."
+diff --git a/crates/skyward-ui/locales/zh-Hans.toml b/crates/skyward-ui/locales/zh-Hans.toml
+index 1d12273..258e7bb 100644
+--- a/crates/skyward-ui/locales/zh-Hans.toml
++++ b/crates/skyward-ui/locales/zh-Hans.toml
+@@ -1374,3 +1374,17 @@ usb_drive_format = "请使用 FAT32 或 exFAT 格式的 U 盘。{why}"
+ 
+ [lock]
+ unlock = "触摸解锁"
++
++
++[root_modules]
++title = "Root 模块"
++empty = "未找到已安装的模块"
++status = "状态"
++enabled = "已启用"
++disabled = "已禁用"
++pending = "等待卸载"
++enable = "启用"
++disable = "禁用"
++remove = "下次启动时卸载"
++undo_remove = "取消卸载"
++read_only = "此模块在 Recovery 中仅供查看。"
+diff --git a/crates/skyward-ui/locales/zh-Hant.toml b/crates/skyward-ui/locales/zh-Hant.toml
+index bf0f0ee..3b85437 100644
+--- a/crates/skyward-ui/locales/zh-Hant.toml
++++ b/crates/skyward-ui/locales/zh-Hant.toml
+@@ -1374,3 +1374,17 @@ usb_drive_format = "請使用 FAT32 或 exFAT 格式的 USB 隨身碟。{why}"
+ 
+ [lock]
+ unlock = "觸控解鎖"
++
++
++[root_modules]
++title = "Root 模組"
++empty = "找不到已安裝的模組"
++status = "狀態"
++enabled = "已啟用"
++disabled = "已停用"
++pending = "等候解除安裝"
++enable = "啟用"
++disable = "停用"
++remove = "下次啟動時解除安裝"
++undo_remove = "取消解除安裝"
++read_only = "此模組在 Recovery 中僅供查看。"
+diff --git a/crates/skyward-ui/src/app/act.rs b/crates/skyward-ui/src/app/act.rs
+index a74025a..dc7a0e0 100644
+--- a/crates/skyward-ui/src/app/act.rs
++++ b/crates/skyward-ui/src/app/act.rs
+@@ -22,6 +22,8 @@ impl App {
+                 return self.arrive_at(s);
+             }
+             Action::OpenData => return self.open_data(),
++            Action::OpenRootModule(at) => self.open_root_module(at),
++            Action::ChooseRootChange(change) => self.choose_root_change(change),
+             Action::Skip => {
+                 if self.stack.len() > self.min_stack() {
+                     self.leave(true);
+@@ -784,6 +786,7 @@ impl App {
+                 (Some(Ok(slots)), _) => self.say(&texts::toast::slot_already_next(l, slots.active.letter()), now),
+                 _ => self.say(l.pick(texts::slot::UNREADABLE), now),
+             },
++            Confirm::RootModule => fx.extend(self.confirm_root_change()),
+             Confirm::FactoryReset => fx.push(Effect::FactoryReset),
+             Confirm::Merge => {
+                 if self.state.update == Standing::Waiting {
+diff --git a/crates/skyward-ui/src/app/mod.rs b/crates/skyward-ui/src/app/mod.rs
+index 58dc7d4..d5ffbf6 100644
+--- a/crates/skyward-ui/src/app/mod.rs
++++ b/crates/skyward-ui/src/app/mod.rs
+@@ -26,6 +26,7 @@ use crate::theme::Theme;
+ use crate::widgets::{self, Bar, Bolt, Cap, Layer, WlanMark};
+ use skyward_info::DeviceInfo;
+ use skyward_install::{Event, ImageKind, Outcome, Place as FlashPlace, Reflash, Refusal, Stage, Target as FlashTarget};
++use skyward_modules::root::{Change as RootChange, Module as RootModule};
+ use skyward_net::download::{Failure, Progress};
+ use skyward_net::github::{Build, Newest};
+ use skyward_net::release::{Release, Unanswered};
+@@ -51,6 +52,7 @@ mod power;
+ mod prefs;
+ mod reboot;
+ mod relabel;
++mod root_modules;
+ mod scroll;
+ mod skyward;
+ mod state;
+@@ -74,6 +76,7 @@ pub use mount::*;
+ pub use prefs::*;
+ pub use reboot::*;
+ pub use relabel::*;
++pub(crate) use root_modules::root_changes;
+ pub use skyward::*;
+ pub use state::*;
+ pub use systems::*;
+@@ -115,6 +118,8 @@ pub enum Screen {
+     BackupJob,
+     /// Tools for the experienced: files, a terminal, the logs.
+     Advanced,
++    RootModules,
++    RootModule,
+     Files,
+     /// One file, and what can be done with it.
+     FileInfo,
+@@ -203,6 +208,7 @@ pub enum Confirm {
+     Restore,
+     /// Start next from the slot chosen on the slot page.
+     Slot,
++    RootModule,
+     /// Erase all user data, as the system offered when it could not start.
+     FactoryReset,
+     /// Delete the entry the file page shows.
+@@ -235,6 +241,8 @@ pub enum Confirm {
+ #[derive(Clone, Copy, Debug, PartialEq)]
+ pub enum Action {
+     Open(Screen),
++    OpenRootModule(usize),
++    ChooseRootChange(RootChange),
+     /// Leave the decrypt page for the page it was opened from; the page
+     /// the recovery started on, for the home page without keeping it
+     /// behind.
+@@ -454,6 +462,8 @@ pub enum Effect {
+     /// Read what the boot control holds of the slots, telling it with
+     /// [`App::set_boot_slots`].
+     ReadSlots,
++    ReadRootModules,
++    SetRootModule { id: String, change: RootChange },
+     /// Have the bootloader start this slot next, telling how it went with
+     /// [`App::slot_switched`].
+     SetSlot(Slot),
+diff --git a/crates/skyward-ui/src/app/nav.rs b/crates/skyward-ui/src/app/nav.rs
+index 9487f10..8324df8 100644
+--- a/crates/skyward-ui/src/app/nav.rs
++++ b/crates/skyward-ui/src/app/nav.rs
+@@ -130,6 +130,7 @@ impl App {
+         // changed what it holds.
+         match self.screen() {
+             Screen::Restore => fx.push(self.find_backups()),
++            Screen::RootModules => fx.extend(self.arrive_at(Screen::RootModules)),
+             Screen::Filesystem | Screen::Filesystems if left == Screen::PartWork => fx.push(Effect::ReadFilesystems),
+             _ => {}
+         }
+@@ -146,6 +147,10 @@ impl App {
+             Screen::Mount => self.state.mount_failure = None,
+             // A slot picked and not switched to is put down.
+             Screen::Slot => self.state.next_slot = None,
++            Screen::RootModule => {
++                self.state.root_module_id = None;
++                self.state.root_change = None;
++            }
+             // So is a system; the page stays while the boot partitions are
+             // being written, which nothing may cut short.
+             Screen::Systems => {
+@@ -327,6 +332,7 @@ impl App {
+             Screen::Mount => vec![Effect::ReadMounts],
+             Screen::Filesystems => vec![Effect::ReadFilesystems],
+             Screen::Slot | Screen::Reboot => vec![Effect::ReadSlots],
++            Screen::RootModules if self.state.data.storage_open() => vec![Effect::ReadRootModules],
+             Screen::Systems => vec![Effect::ReadSystems],
+             Screen::Restore => vec![self.find_backups()],
+             Screen::Files => vec![Effect::ReadDir(self.state.files.path.clone())],
+diff --git a/tmp/port/crates/skyward-ui/src/app/root_modules.rs b/crates/skyward-ui/src/app/root_modules.rs
+new file mode 100644
+index 0000000..489e485
+--- /dev/null
++++ b/crates/skyward-ui/src/app/root_modules.rs
+@@ -0,0 +1,98 @@
++use super::*;
++
++impl State {
++    fn listed_root_modules(&self) -> Option<&[RootModule]> {
++        self.root_modules.as_ref()?.as_ref().ok().map(Vec::as_slice)
++    }
++
++    pub(crate) fn selected_root_module(&self) -> Option<&RootModule> {
++        let id = self.root_module_id.as_ref()?;
++        self.listed_root_modules()?.iter().find(|module| &module.id == id)
++    }
++}
++
++pub(crate) fn root_changes(module: &RootModule) -> Vec<RootChange> {
++    if !module.editable {
++        return Vec::new();
++    }
++    if module.remove {
++        return vec![RootChange::UndoRemove];
++    }
++    vec![if module.disabled { RootChange::Enable } else { RootChange::Disable }, RootChange::Remove]
++}
++
++impl App {
++    pub fn set_root_modules(&mut self, listed: Result<Vec<RootModule>, String>) {
++        self.state.root_modules = Some(listed);
++        self.state.root_change = None;
++        self.refresh();
++    }
++
++    pub fn root_module_changed(&mut self, outcome: Result<(), String>, now: u64) {
++        let message = match &outcome {
++            Ok(()) => self.state.lang.pick(texts::common::DONE),
++            Err(why) => why,
++        };
++        self.report(message, now);
++    }
++
++    pub(super) fn open_root_module(&mut self, at: usize) {
++        if self.state.data.storage_open() && let Some(module) = self.state.listed_root_modules().and_then(|modules| modules.get(at)) {
++            self.state.root_module_id = Some(module.id.clone());
++            self.state.root_change = None;
++            self.open(Screen::RootModule);
++        }
++    }
++
++    pub(super) fn choose_root_change(&mut self, change: RootChange) {
++        if self.state.data.storage_open() && self.state.selected_root_module().is_some_and(|module| root_changes(module).contains(&change)) {
++            self.state.root_change = Some(change);
++            self.refresh();
++        }
++    }
++
++    pub(super) fn confirm_root_change(&mut self) -> Vec<Effect> {
++        let Some(change) = self.state.root_change.take() else { return Vec::new() };
++        if self.state.data.storage_open() && let Some(module) = self.state.selected_root_module().filter(|module| root_changes(module).contains(&change)) {
++            return vec![Effect::SetRootModule { id: module.id.clone(), change }];
++        }
++        Vec::new()
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use crate::app::testing::*;
++
++    fn demo(editable: bool) -> RootModule {
++        RootModule { id: "demo".into(), name: "Demo".into(), disabled: false, remove: false, editable }
++    }
++
++    #[test]
++    fn modifying_a_module_requires_open_data_and_a_swipe() {
++        let (f, i) = (fonts(), info());
++        let mut app = App::new(Screen::RootModules, W, H, PPD);
++        assert!(app.arrive().is_empty());
++        app.set_root_modules(Ok(vec![demo(true)]));
++        assert!(app.act(Action::OpenRootModule(0), 0).is_empty());
++        assert_eq!(app.screen(), Screen::RootModules);
++        app.data_waiting(None);
++        assert_eq!(app.arrive(), vec![Effect::ReadRootModules]);
++
++        app.act(Action::OpenRootModule(0), 0);
++        assert_eq!(app.screen(), Screen::RootModule);
++        assert!(tap(&mut app, &f, &i, Action::ChooseRootChange(RootChange::Remove)).is_empty());
++        assert_eq!(swipe(&mut app, &f, &i, Confirm::RootModule), vec![Effect::SetRootModule { id: "demo".into(), change: RootChange::Remove }]);
++    }
++
++    #[test]
++    fn modules_with_unhandled_boot_state_cannot_be_changed() {
++        let mut app = App::new(Screen::RootModules, W, H, PPD);
++        app.data_waiting(None);
++        app.set_root_modules(Ok(vec![demo(false)]));
++        app.act(Action::OpenRootModule(0), 0);
++        app.act(Action::ChooseRootChange(RootChange::Disable), 0);
++        assert!(app.confirmed(Confirm::RootModule, 0).is_empty());
++    }
++}
+diff --git a/crates/skyward-ui/src/app/split.rs b/crates/skyward-ui/src/app/split.rs
+index f641ada..db8dec5 100644
+--- a/crates/skyward-ui/src/app/split.rs
++++ b/crates/skyward-ui/src/app/split.rs
+@@ -31,6 +31,8 @@ pub(super) fn sidebar_section(screen: Screen, restore_job: bool) -> Option<Scree
+         | Screen::Filesystems
+         | Screen::Filesystem
+         | Screen::PartWork
++        | Screen::RootModules
++        | Screen::RootModule
+         | Screen::Logs => Some(Screen::Advanced),
+         Screen::Settings
+         | Screen::ScreenOff
+diff --git a/crates/skyward-ui/src/app/state.rs b/crates/skyward-ui/src/app/state.rs
+index 71677b7..e7e6d72 100644
+--- a/crates/skyward-ui/src/app/state.rs
++++ b/crates/skyward-ui/src/app/state.rs
+@@ -95,6 +95,9 @@ pub struct State {
+     /// The slot picked on the slot page to start next; with none picked,
+     /// the page shows the one the boot control starts next.
+     pub next_slot: Option<Slot>,
++    pub root_modules: Option<Result<Vec<RootModule>, String>>,
++    pub root_module_id: Option<String>,
++    pub root_change: Option<RootChange>,
+     /// The phone has what a second system needs: boot and init_boot
+     /// partitions in both slots, which a switch writes, and recovery
+     /// partitions apart from them, which keep Skyward through it.
+@@ -238,6 +241,9 @@ impl Default for State {
+             logs_to: 0,
+             boot_slots: None,
+             next_slot: None,
++            root_modules: None,
++            root_module_id: None,
++            root_change: None,
+             dual_boot: false,
+             systems: None,
+             system_pick: None,
+diff --git a/crates/skyward-ui/src/pages.rs b/crates/skyward-ui/src/pages.rs
+index a8ad692..fbc54e2 100644
+--- a/crates/skyward-ui/src/pages.rs
++++ b/crates/skyward-ui/src/pages.rs
+@@ -2,7 +2,7 @@ use crate::app::{
+     Action, BackupAt, BackupEnd, BackupJob, Check, ClashChoice, Confirm, Damage, Data, Dock, DownloadEnd, EraseStop, Field, FileKind,
+     FileOp, FileTask, Fold, Folder, Frame, FsAction, FsChoice, FsRow, Have, HeroArt, Hit, Install, JobEnd, Keys, Pick, Place, Region, Rows,
+     Screen, SkywardCheck, SkywardEnd, SkywardJob, SkywardStage, Slider, Source, State, Switch, SystemsWork, Target, UsbDrive, UsbLink, Wipe,
+-    ADDABLE, BACKUP_PARTS, DATA_PART, DATA_PARTITION, DOWNLOADS, FASTBOOT_CHOICES, MEDIA_PART, SCREEN_OFF, TARGETS, TIME_ZONES, UTC, WIPES, installs, listed, starting,
++    ADDABLE, BACKUP_PARTS, DATA_PART, DATA_PARTITION, DOWNLOADS, FASTBOOT_CHOICES, MEDIA_PART, SCREEN_OFF, TARGETS, TIME_ZONES, UTC, WIPES, installs, listed, root_changes, starting,
+ };
+ use crate::canvas::Canvas;
+ use crate::color::Rgba;
+@@ -20,6 +20,7 @@ use crate::icons::{self, Icon};
+ use crate::widgets::{self, Caption, Detail, Fact, Outline, Row, Spec, SystemCard, SystemMark, Tone, Trail};
+ use skyward_info::{DeviceInfo, VERSION};
+ use skyward_install::{Outcome, Place as FlashPlace, Reflash, Refusal, Stage};
++use skyward_modules::root::{Change as RootChange, Module as RootModule};
+ use skyward_net::download::Progress;
+ use skyward_net::supplicant::Security;
+ use skyward_net::wlan::{Bands, Network, Power, Stage as Joining};
+@@ -86,6 +87,8 @@ pub fn render(screen: Screen, cx: &Ctx) -> Frame {
+         Screen::RestoreBackup => restore_backup(cx),
+         Screen::BackupJob => backup_job(cx),
+         Screen::Advanced => advanced(cx),
++        Screen::RootModules => root_modules(cx),
++        Screen::RootModule => root_module(cx),
+         Screen::Files => files(cx),
+         Screen::FileInfo => file_info(cx),
+         Screen::Permissions => permissions(cx),
+@@ -134,6 +137,7 @@ pub fn confirm_label(which: Confirm, s: &State) -> (&'static str, bool) {
+         Confirm::Backup => (confirm::BACK_UP, false),
+         Confirm::Restore => (confirm::RESTORE, true),
+         Confirm::Slot => (confirm::SWITCH, true),
++        Confirm::RootModule => (confirm::CHANGE, s.root_change == Some(RootChange::Remove)),
+         Confirm::FactoryReset => (confirm::FACTORY_RESET, true),
+         Confirm::DeleteEntry | Confirm::DeleteBackup => (confirm::DELETE, true),
+         Confirm::Install => (confirm::INSTALL, false),
+@@ -1924,13 +1928,14 @@ pub fn backup_job(cx: &Ctx) -> Frame {
+ /// Tools for the experienced.
+ pub fn advanced(cx: &Ctx) -> Frame {
+     let (t, f, l) = (cx.t, cx.f, cx.state.lang);
+-    let mut c = page(cx);
++    let mut c = long_page(cx);
+     let top = t.m.content_top;
+     let tools = widgets::list(&mut c, t, f, top, &[
+         Row::new(l.pick(texts::page::FILES)).icon(BLUE, Icon::Folder),
+         Row::new(l.pick(texts::page::TERMINAL)).icon(SLATE, Icon::Terminal),
+         Row::new(l.pick(texts::page::RELABEL)).icon(PURPLE, Icon::Shield),
+         Row::new(l.pick(texts::page::FILESYSTEMS)).icon(RED, Icon::Mount),
++        Row::new(l.pick(texts::root_modules::TITLE)).icon(PURPLE, Icon::Layers),
+         Row::new(l.pick(texts::page::LOGS)).icon(ORANGE, Icon::Log),
+         Row::new(l.pick(texts::page::UPDATE)).icon(GREEN, Icon::Layers).trail(Trail::Value(update_value(cx))),
+     ]);
+@@ -1939,10 +1944,87 @@ pub fn advanced(cx: &Ctx) -> Frame {
+         Action::Open(Screen::Terminal),
+         Action::Open(Screen::Relabel),
+         Action::Open(Screen::Filesystems),
++        Action::Open(Screen::RootModules),
+         Action::Open(Screen::Logs),
+         Action::Open(Screen::Update),
+     ]);
+-    Frame::new(t, c, out, l.pick(texts::page::ADVANCED), top)
++    Frame::new(t, fit(c, t, tools.bottom), out, l.pick(texts::page::ADVANCED), top)
++}
++
++fn root_modules(cx: &Ctx) -> Frame {
++    let (t, f, s, l) = (cx.t, cx.f, cx.state, cx.state.lang);
++    let title = l.pick(texts::root_modules::TITLE);
++    let top = t.m.content_top.round();
++    let mut c = page(cx);
++    let mut out = Vec::new();
++    if !s.data.storage_open() {
++        let y = widgets::paragraph(&mut c, t, f, top, l.pick(texts::toast::DECRYPT_FIRST));
++        let list = widgets::list(&mut c, t, f, y + t.m.card_gap, &[Row::new(l.pick(texts::page::DECRYPT))]);
++        out.extend(hits(&list.rows, &[Action::Open(Screen::Decrypt)]));
++    } else {
++        match &s.root_modules {
++            Some(Ok(modules)) if !modules.is_empty() => {
++                let pitch = t.m.dp(65.0).round();
++                let edges = (0..=modules.len()).map(|row| top + row as f32 * pitch).collect();
++                let rows = Rows { edges, action: Some(Action::OpenRootModule) };
++                return Frame { rows: Some(rows), ..Frame::new(t, c, out, title, top) };
++            }
++            Some(Ok(_)) => { widgets::paragraph(&mut c, t, f, top, l.pick(texts::root_modules::EMPTY)); }
++            Some(Err(why)) => { widgets::paragraph(&mut c, t, f, top, why); }
++            None => {}
++        }
++    }
++    Frame::new(t, c, out, title, top)
++}
++
++fn root_status(l: Lang, module: &RootModule) -> &'static str {
++    use texts::root_modules::*;
++    l.pick(if module.remove { PENDING } else if module.disabled { DISABLED } else { ENABLED })
++}
++
++fn root_module(cx: &Ctx) -> Frame {
++    let (t, f, s, l) = (cx.t, cx.f, cx.state, cx.state.lang);
++    let title = l.pick(texts::root_modules::TITLE);
++    let top = t.m.content_top;
++    let mut c = long_page(cx);
++    let mut out = Vec::new();
++    let Some(module) = s.selected_root_module().filter(|_| s.data.storage_open()) else {
++        let why = s.root_modules.as_ref().and_then(|result| result.as_ref().err()).map_or(l.pick(texts::common::UNREADABLE), String::as_str);
++        widgets::paragraph(&mut c, t, f, top, why);
++        return Frame::new(t, c, out, title, top);
++    };
++    let facts = [
++        (l.pick(texts::files::NAME), module.name.clone()),
++        (l.pick(texts::common::LOCATION), format!("/data/adb/modules/{}", module.id)),
++        (l.pick(texts::root_modules::STATUS), root_status(l, module).into()),
++    ];
++    let mut y = widgets::info_card(&mut c, t, f, top, &facts);
++    let changes = root_changes(module);
++    if changes.is_empty() {
++        y = widgets::footnote(&mut c, t, f, y, l.pick(texts::root_modules::READ_ONLY));
++    } else {
++        use texts::root_modules::*;
++        let rows: Vec<Row> = changes.iter().map(|&change| {
++            let label = l.pick(match change {
++                RootChange::Enable => ENABLE,
++                RootChange::Disable => DISABLE,
++                RootChange::Remove => REMOVE,
++                RootChange::UndoRemove => UNDO_REMOVE,
++            });
++            Row::new(label).trail(Trail::Check(s.root_change == Some(change)))
++        }).collect();
++        let actions: Vec<_> = changes.into_iter().map(Action::ChooseRootChange).collect();
++        let list = widgets::list(&mut c, t, f, y + t.m.card_gap, &rows);
++        out.extend(hits(&list.rows, &actions));
++        y = list.bottom;
++        if s.root_change.is_some() {
++            let (label, danger) = confirm_label(Confirm::RootModule, s);
++            let track = widgets::confirm(&mut c, t, f, y + t.m.dp(24.0), label, danger, s.confirm);
++            y = track.y + track.h;
++            out.push(Hit { rect: track, action: Action::Confirm(Confirm::RootModule) });
++        }
++    }
++    Frame::new(t, fit(c, t, y), out, title, top)
+ }
+ 
+ /// Giving the data partition's files the SELinux labels the installed
+@@ -2756,6 +2838,15 @@ fn listing(
+ /// drawn as the row comes into view.
+ pub fn row(screen: Screen, cx: &Ctx, i: usize, c: &mut Canvas) {
+     match screen {
++        Screen::RootModules => {
++            let (t, f, s) = (cx.t, cx.f, cx.state);
++            let module = &s.root_modules.as_ref().expect("the module list is open").as_ref().expect("the modules were read")[i];
++            let x = t.m.margin;
++            let width = t.m.w as f32 - 2.0 * x;
++            c.clear(t.pal.bg);
++            c.text_top(&f.heading, &module.name, x, t.m.dp(9.0), t.m.dp(17.0), t.pal.text, Some(width));
++            c.text_top(&f.value, root_status(s.lang, module), x, t.m.dp(34.0), t.m.dp(13.0), t.pal.subtitle, Some(width));
++        }
+         Screen::Files | Screen::Choose(_) => {
+             let folder = cx.state.folder(screen);
+             let entries = folder.entries.as_ref().expect("a folder listed draws its rows");
+diff --git a/crates/skyward/src/ui.rs b/crates/skyward/src/ui.rs
+index 49fe697..cad87f3 100644
+--- a/crates/skyward/src/ui.rs
++++ b/crates/skyward/src/ui.rs
+@@ -22,6 +22,7 @@ use skyward_config::{DeviceConfig, Service};
+ use skyward_crypto::data::{Closed, Opened};
+ use skyward_install::asked::{self, Needs};
+ use skyward_install::{Detach, Installer, Options};
++use skyward_modules::root as root_modules;
+ use skyward_sys::bcb::{self, Work, REFORMATS};
+ use skyward_sys::control::{Control, Request};
+ use skyward_sys::Power;
+@@ -1009,6 +1010,16 @@ fn read_mounts(services: &[Service]) -> Result<Vec<skyward_ui::app::MountRow>> {
+ 
+ /// What the phone's boot control holds of the slots, or why it cannot be
+ /// asked.
++fn root_module_data(app: &App) -> Result<PathBuf> {
++    let data = Path::new(skyward_crypto::data::MOUNT);
++    ensure!(app.state.place_open(Place::Storage) && mount::is_mount_point(data)?, "decrypt the data partition first");
++    Ok(data.join("adb"))
++}
++
++fn read_root_modules(app: &App) -> Result<Vec<root_modules::Module>, String> {
++    root_module_data(app).and_then(|adb| root_modules::list(&adb, Path::new("/metadata"))).map_err(|e| format!("{e:#}"))
++}
++
+ fn read_slots() -> Result<skyward_vab::BootSlots, String> {
+     let read = || -> Result<skyward_vab::BootSlots> {
+         let (binder, hardware) = (skyward_binder::driver::Binder::open()?, skyward_binder::driver::Binder::hardware()?);
+@@ -2617,6 +2628,16 @@ impl Pages<'_> {
+             Effect::Cancel => self.cancel_install(now)?,
+             Effect::ReadMounts => self.app.set_mounts(self.mounts()),
+             Effect::ReadSlots => self.app.set_boot_slots(read_slots()),
++            Effect::ReadRootModules => {
++                self.app.set_root_modules(read_root_modules(&self.app));
++            }
++            Effect::SetRootModule { id, change } => {
++                let result = root_module_data(&self.app)
++                    .and_then(|adb| root_modules::change(&adb, Path::new("/metadata"), &id, change))
++                    .map_err(|e| format!("{e:#}"));
++                self.app.set_root_modules(read_root_modules(&self.app));
++                self.app.root_module_changed(result, now);
++            }
+             Effect::SetSlot(slot) => self.app.slot_switched(set_slot(slot), now),
+             Effect::ReadSystems => self.systems()?.send(systems::Task::Read),
+             // An install still under way may yet write the boot

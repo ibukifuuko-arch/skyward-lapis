@@ -1,4 +1,4 @@
-# 可以提给上游的 7 个 patch
+# 可以提给上游的 8 个 patch
 
 基于 kirklin/skyward **v0.5.2**（f1a8297）。互相独立，顺序无关，每个都能单独
 git apply。
@@ -11,6 +11,8 @@ git apply。
 | 0004-relabel-skip-a-slot-the-table-does-not-mount | skyward/src/relabel.rs | super 列了某分区、fstab 却没有它的挂载点（odm 并进 vendor 之后很常见），不要因此报错 |
 | 0005-services-keep-what-a-program-says | skyward/src/services.rs | 子进程 stderr 从 Stdio::null() 改成 /skyward/run/〈程序名〉.log。服务一启动就死的时候，理由只在它自己的 stderr 上 |
 | 0006-pack-dress-a-vendor-boot-fragment | skyward-pack/src/main.rs | 抽出 dress_ramdisk()，新增 fragment 子命令（吃裸分片，出裸分片）；装扮时"存在即替换、不存在即新增"，因为 MTK 把原厂 recovery 放在 platform 分片里 |
+| 0007-haptics-let-the-ticks-be-a-kept-waveform | skyward-config/src/lib.rs、haptics.rs | [haptics] 增加可选的 ticks（预置波形号）：配了和 click 一样走芯片预置波形，不配则行为和原来完全一致 |
+| 0008-root-modules-managed-from-recovery | 新增 skyward-modules/src/root.rs、app/root_modules.rs，接进页面/导航/语言文件 | 在「高级 → Root 模块」里列出 /data/adb/modules 下的目录式模块，改 disable/remove 标记；不执行模块里的任何代码，符号链接不跟随。移植自上游 PR #86（作者 Dingtaiqi），为 0.5.2 补了 act.rs 的分发和 split.rs 的分区归属 |
 
 0003 严格说是两件事，代码上有耦合（Found.described 从 Vec〈String〉 变成
 Vec〈Described〉，main.rs、secure.rs 的签名跟着变）。要拆的话，先让
@@ -25,5 +27,5 @@ for f in patches/upstream/*.patch; do git -C /tmp/clean apply "$f"; done
 cd /tmp/clean && cargo check --workspace
 ```
 
-六个都应用、cargo check --workspace 通过（干净树，38 s）。**不含** patches/local/
-里的两个——那套改动自成体系，不依赖本地补丁。
+八个都应用、cargo check --workspace 通过（干净树，38 s）。**不含** patches/local/
+里的五个——那套改动自成体系，不依赖本地补丁。
