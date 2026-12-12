@@ -83,5 +83,5 @@ git apply patches/local/0004-*.patch
 git apply patches/local/0005-*.patch
 ```
 
-这个顺序已在干净的 v0.5.2 (f1a8297) 上验证：全部干净应用，`cargo check -p
-skyward-ui -p skyward` 通过，结果与出镜像用的源码树逐字节一致。
+这个顺序已在干净的 v0.5.2 (f1a8297) 上验证：全部干净应用，cargo check -p
+skyward-ui -p skyward 通过，结果与出镜像用的源码树逐字节一致。
