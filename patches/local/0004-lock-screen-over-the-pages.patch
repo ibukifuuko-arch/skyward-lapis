@@ -1,0 +1,625 @@
+diff --git a/crates/skyward-ui/locales/de.toml b/crates/skyward-ui/locales/de.toml
+index 6d71e4f..9ad285b 100644
+--- a/crates/skyward-ui/locales/de.toml
++++ b/crates/skyward-ui/locales/de.toml
+@@ -1378,3 +1378,6 @@ none = "Hier gibt es nichts zu installieren"
+ no_usb_drive = "Kein USB-Stick"
+ connect_usb_drive = "Schließe einen USB-Stick über OTG an, um seine Dateien hier zu sehen."
+ usb_drive_format = "Nutze einen USB-Stick, der mit FAT32 oder exFAT formatiert ist. {why}"
++
++[lock]
++unlock = "Entsperren"
+diff --git a/crates/skyward-ui/locales/en.toml b/crates/skyward-ui/locales/en.toml
+index a284abb..5432734 100644
+--- a/crates/skyward-ui/locales/en.toml
++++ b/crates/skyward-ui/locales/en.toml
+@@ -1544,3 +1544,6 @@ none = "Nothing here to install"
+ no_usb_drive = "No USB drive"
+ connect_usb_drive = "Connect a USB drive through OTG to see its files here."
+ usb_drive_format = "Use a USB drive formatted as FAT32 or exFAT. {why}"
++
++[lock]
++unlock = "Touch to unlock"
+diff --git a/crates/skyward-ui/locales/es.toml b/crates/skyward-ui/locales/es.toml
+index 01b74b4..bd5c663 100644
+--- a/crates/skyward-ui/locales/es.toml
++++ b/crates/skyward-ui/locales/es.toml
+@@ -1385,3 +1385,6 @@ none = "Aquí no hay nada que instalar"
+ no_usb_drive = "Sin unidad USB"
+ connect_usb_drive = "Conecta una unidad USB por OTG para ver aquí sus archivos."
+ usb_drive_format = "Usa una unidad USB con formato FAT32 o exFAT. {why}"
++
++[lock]
++unlock = "Toca para desbloquear"
+diff --git a/crates/skyward-ui/locales/fr.toml b/crates/skyward-ui/locales/fr.toml
+index c52c77b..e7d8b98 100644
+--- a/crates/skyward-ui/locales/fr.toml
++++ b/crates/skyward-ui/locales/fr.toml
+@@ -1385,3 +1385,6 @@ none = "Rien à installer ici"
+ no_usb_drive = "Aucune clé USB"
+ connect_usb_drive = "Connectez une clé USB via OTG pour voir ses fichiers ici."
+ usb_drive_format = "Utilisez une clé USB formatée en FAT32 ou exFAT. {why}"
++
++[lock]
++unlock = "Touchez pour déverrouiller"
+diff --git a/crates/skyward-ui/locales/id.toml b/crates/skyward-ui/locales/id.toml
+index 46c7fca..ae2f23a 100644
+--- a/crates/skyward-ui/locales/id.toml
++++ b/crates/skyward-ui/locales/id.toml
+@@ -1371,3 +1371,6 @@ none = "Tidak ada yang dapat diinstal di sini"
+ no_usb_drive = "Tidak ada drive USB"
+ connect_usb_drive = "Hubungkan drive USB melalui OTG untuk melihat filenya di sini."
+ usb_drive_format = "Gunakan drive USB berformat FAT32 atau exFAT. {why}"
++
++[lock]
++unlock = "Sentuh untuk membuka"
+diff --git a/crates/skyward-ui/locales/it.toml b/crates/skyward-ui/locales/it.toml
+index 2d1fa41..ef98f7a 100644
+--- a/crates/skyward-ui/locales/it.toml
++++ b/crates/skyward-ui/locales/it.toml
+@@ -1385,3 +1385,6 @@ none = "Qui non c'è nulla da installare"
+ no_usb_drive = "Nessuna unità USB"
+ connect_usb_drive = "Collega un'unità USB tramite OTG per vederne qui i file."
+ usb_drive_format = "Usa un'unità USB formattata in FAT32 o exFAT. {why}"
++
++[lock]
++unlock = "Tocca per sbloccare"
+diff --git a/crates/skyward-ui/locales/ja.toml b/crates/skyward-ui/locales/ja.toml
+index 9f72bef..3e1a32a 100644
+--- a/crates/skyward-ui/locales/ja.toml
++++ b/crates/skyward-ui/locales/ja.toml
+@@ -1371,3 +1371,6 @@ none = "インストールできるファイルなし"
+ no_usb_drive = "USB ドライブなし"
+ connect_usb_drive = "OTG で USB ドライブを接続すると、ここにファイルが表示されます。"
+ usb_drive_format = "FAT32 または exFAT でフォーマットした USB ドライブを使用してください。{why}"
++
++[lock]
++unlock = "タッチしてロック解除"
+diff --git a/crates/skyward-ui/locales/pl.toml b/crates/skyward-ui/locales/pl.toml
+index 0dd4256..c4ffe5d 100644
+--- a/crates/skyward-ui/locales/pl.toml
++++ b/crates/skyward-ui/locales/pl.toml
+@@ -1392,3 +1392,6 @@ none = "Brak plików do instalacji"
+ no_usb_drive = "Brak dysku USB"
+ connect_usb_drive = "Podłącz dysk USB przez OTG, aby zobaczyć tutaj jego pliki."
+ usb_drive_format = "Użyj dysku USB sformatowanego jako FAT32 lub exFAT. {why}"
++
++[lock]
++unlock = "Dotknij, aby odblokować"
+diff --git a/crates/skyward-ui/locales/pt-BR.toml b/crates/skyward-ui/locales/pt-BR.toml
+index a86ac17..5af425c 100644
+--- a/crates/skyward-ui/locales/pt-BR.toml
++++ b/crates/skyward-ui/locales/pt-BR.toml
+@@ -1385,3 +1385,6 @@ none = "Nada para instalar aqui"
+ no_usb_drive = "Nenhum drive USB"
+ connect_usb_drive = "Conecte um drive USB por OTG para ver os arquivos dele aqui."
+ usb_drive_format = "Use um drive USB formatado em FAT32 ou exFAT. {why}"
++
++[lock]
++unlock = "Toque para desbloquear"
+diff --git a/crates/skyward-ui/locales/ru.toml b/crates/skyward-ui/locales/ru.toml
+index 2dd8f4d..0283a28 100644
+--- a/crates/skyward-ui/locales/ru.toml
++++ b/crates/skyward-ui/locales/ru.toml
+@@ -1392,3 +1392,6 @@ none = "Здесь нечего устанавливать"
+ no_usb_drive = "Нет USB-накопителя"
+ connect_usb_drive = "Подключите USB-накопитель через OTG, чтобы увидеть здесь его файлы."
+ usb_drive_format = "Используйте USB-накопитель, отформатированный в FAT32 или exFAT. {why}"
++
++[lock]
++unlock = "Коснитесь, чтобы разблокировать"
+diff --git a/crates/skyward-ui/locales/tr.toml b/crates/skyward-ui/locales/tr.toml
+index f9f9275..7bbfc6f 100644
+--- a/crates/skyward-ui/locales/tr.toml
++++ b/crates/skyward-ui/locales/tr.toml
+@@ -1378,3 +1378,6 @@ none = "Burada yüklenecek bir şey yok"
+ no_usb_drive = "USB bellek yok"
+ connect_usb_drive = "Dosyalarını burada görmek için OTG ile bir USB bellek bağlayın."
+ usb_drive_format = "FAT32 veya exFAT olarak biçimlendirilmiş bir USB bellek kullanın. {why}"
++
++[lock]
++unlock = "Kilidi açmak için dokunun"
+diff --git a/crates/skyward-ui/locales/uk.toml b/crates/skyward-ui/locales/uk.toml
+index 0a54822..1de1d89 100644
+--- a/crates/skyward-ui/locales/uk.toml
++++ b/crates/skyward-ui/locales/uk.toml
+@@ -1392,3 +1392,6 @@ none = "Тут немає чого встановлювати"
+ no_usb_drive = "USB-накопичувача немає"
+ connect_usb_drive = "Під’єднайте USB-накопичувач через OTG, щоб побачити тут його файли."
+ usb_drive_format = "Використовуйте USB-накопичувач, відформатований у FAT32 або exFAT. {why}"
++
++[lock]
++unlock = "Торкніться, щоб розблокувати"
+diff --git a/crates/skyward-ui/locales/vi.toml b/crates/skyward-ui/locales/vi.toml
+index 9fdec82..9e727d6 100644
+--- a/crates/skyward-ui/locales/vi.toml
++++ b/crates/skyward-ui/locales/vi.toml
+@@ -1378,3 +1378,6 @@ none = "Không có gì để cài ở đây"
+ no_usb_drive = "Không có ổ USB"
+ connect_usb_drive = "Kết nối ổ USB qua OTG để xem các tệp của nó tại đây."
+ usb_drive_format = "Hãy dùng ổ USB định dạng FAT32 hoặc exFAT. {why}"
++
++[lock]
++unlock = "Chạm để mở khóa"
+diff --git a/crates/skyward-ui/locales/zh-Hans.toml b/crates/skyward-ui/locales/zh-Hans.toml
+index 6695b0d..1d12273 100644
+--- a/crates/skyward-ui/locales/zh-Hans.toml
++++ b/crates/skyward-ui/locales/zh-Hans.toml
+@@ -1371,3 +1371,6 @@ none = "暂无可安装的文件"
+ no_usb_drive = "未连接 U 盘"
+ connect_usb_drive = "通过 OTG 连接 U 盘后，将在此显示其中的文件。"
+ usb_drive_format = "请使用 FAT32 或 exFAT 格式的 U 盘。{why}"
++
++[lock]
++unlock = "触摸解锁"
+diff --git a/crates/skyward-ui/locales/zh-Hant.toml b/crates/skyward-ui/locales/zh-Hant.toml
+index 14b4f8f..bf0f0ee 100644
+--- a/crates/skyward-ui/locales/zh-Hant.toml
++++ b/crates/skyward-ui/locales/zh-Hant.toml
+@@ -1371,3 +1371,6 @@ none = "沒有可安裝的檔案"
+ no_usb_drive = "未連接 USB 隨身碟"
+ connect_usb_drive = "透過 OTG 連接 USB 隨身碟後，將在此顯示其中的檔案。"
+ usb_drive_format = "請使用 FAT32 或 exFAT 格式的 USB 隨身碟。{why}"
++
++[lock]
++unlock = "觸控解鎖"
+diff --git a/crates/skyward-ui/src/app/backup.rs b/crates/skyward-ui/src/app/backup.rs
+index d3c1a41..bf1bb0b 100644
+--- a/crates/skyward-ui/src/app/backup.rs
++++ b/crates/skyward-ui/src/app/backup.rs
+@@ -155,7 +155,7 @@ impl App {
+         let job = self.state.backup_job.as_mut().expect("only work under way ends");
+         job.stopping = false;
+         job.outcome = Some(end);
+-        self.wake(now);
++        self.wake_for(now, false);
+         self.refresh();
+     }
+ 
+diff --git a/crates/skyward-ui/src/app/draw.rs b/crates/skyward-ui/src/app/draw.rs
+index f1b07f6..0c24677 100644
+--- a/crates/skyward-ui/src/app/draw.rs
++++ b/crates/skyward-ui/src/app/draw.rs
+@@ -183,8 +183,15 @@ impl App {
+     /// as the panel goes off or comes up.
+     pub fn compose(&mut self, out: &mut Canvas, f: &Fonts, info: &DeviceInfo, clock: &str, now: u64) {
+         let charge = self.charging.as_ref().map_or(0.0, |c| c.shown.level(now));
++        // The lock screen stands where the page would: nothing under it is
++        // drawn, as on the phone's own system. A cable going in brings the
++        // charging screen over it, as over a page.
+         if charge < 1.0 {
+-            self.compose_page(out, f, info, clock, now);
++            if self.locked {
++                self.compose_lock(out, f, clock);
++            } else {
++                self.compose_page(out, f, info, clock, now);
++            }
+         }
+         if charge > 0.0 {
+             self.compose_charging(out, f, info, charge, now);
+@@ -192,6 +199,20 @@ impl App {
+         out.dim(self.curtain.level(now));
+     }
+ 
++    /// The lock screen over the whole of `out`, the time and the day drawn
++    /// once for as long as they hold.
++    fn compose_lock(&mut self, out: &mut Canvas, f: &Fonts, clock: &str) {
++        let l = self.state.lang;
++        let (time, day) = lock::showing(l, self.state.now, self.state.zone());
++        let _ = clock;
++        let t = self.full_theme();
++        if !self.lock_art.as_ref().is_some_and(|a| a.shows(&time, &day)) {
++            self.lock_art = Some(lock::Art::new(f, &t.m, l, &time, &day).expect("the screens' face takes the lock screen's weight"));
++        }
++        let art = self.lock_art.as_ref().expect("drawn above");
++        lock::draw(out, art);
++    }
++
+     /// The charging screen, `level` of the way over the page drawn on `out`.
+     fn compose_charging(&mut self, out: &mut Canvas, f: &Fonts, info: &DeviceInfo, level: f32, now: u64) {
+         let battery = info.battery.as_ref().expect("a cable went in on a phone whose battery is read");
+diff --git a/crates/skyward-ui/src/app/filesystem.rs b/crates/skyward-ui/src/app/filesystem.rs
+index 2173132..5f6da69 100644
+--- a/crates/skyward-ui/src/app/filesystem.rs
++++ b/crates/skyward-ui/src/app/filesystem.rs
+@@ -172,7 +172,7 @@ impl App {
+             self.state.data = Data::Closed;
+         }
+         if lit {
+-            self.wake(now);
++            self.wake_for(now, false);
+         }
+         self.refresh();
+     }
+diff --git a/crates/skyward-ui/src/app/input.rs b/crates/skyward-ui/src/app/input.rs
+index fc2663d..df884ba 100644
+--- a/crates/skyward-ui/src/app/input.rs
++++ b/crates/skyward-ui/src/app/input.rs
+@@ -19,6 +19,15 @@ impl App {
+             }
+             return Vec::new();
+         }
++        // A finger on the lock screen sends it away for the pages under it,
++        // and does nothing else until it lifts.
++        if self.locked {
++            if matches!(ev, Touch::Down(..)) {
++                self.unlock_screen(now);
++                self.drag = Drag::Waking;
++            }
++            return Vec::new();
++        }
+         // A finger landing just after the panel lit only keeps it awake.
+         if matches!(ev, Touch::Down(..)) && self.just_woke(now) {
+             self.stir(now);
+@@ -381,6 +390,14 @@ impl App {
+             self.button = Some((key, Press::Spent));
+             return fx;
+         }
++        // The lock screen stands over the pages, and a finger is what sends
++        // it away: a key does nothing to it, but the power key, which turns
++        // the panel off as it does over any page. Nothing under the lock is
++        // a control, so it has nothing to work.
++        if self.locked && key != Key::Power {
++            self.button = Some((key, Press::Spent));
++            return fx;
++        }
+         // A button pressed just after the panel lit only keeps it awake, so
+         // a power press meant to wake it does not turn it back off.
+         if self.just_woke(now) {
+diff --git a/crates/skyward-ui/src/app/install.rs b/crates/skyward-ui/src/app/install.rs
+index d9775eb..4f8c343 100644
+--- a/crates/skyward-ui/src/app/install.rs
++++ b/crates/skyward-ui/src/app/install.rs
+@@ -156,7 +156,7 @@ impl App {
+     /// lights for it.
+     pub fn asked_locked(&mut self, user: u32, now: u64) {
+         self.state.install = Install::Locked(user);
+-        self.wake(now);
++        self.wake_for(now, false);
+         self.refresh();
+     }
+ 
+@@ -182,7 +182,7 @@ impl App {
+             self.state.data = Data::Erased;
+         }
+         self.state.install = Install::Wiped(outcome);
+-        self.wake(now);
++        self.wake_for(now, false);
+         if self.screen() == Screen::Installing {
+             self.refresh();
+         }
+@@ -227,7 +227,7 @@ impl App {
+             return;
+         }
+         if matches!(ev, Event::Image { .. } | Event::Ready { .. } | Event::Script | Event::System { .. } | Event::Done(_) | Event::Finished(_)) {
+-            self.wake(now);
++            self.wake_for(now, false);
+         }
+         let install = &mut self.state.install;
+         match ev {
+diff --git a/crates/skyward-ui/src/app/keys.rs b/crates/skyward-ui/src/app/keys.rs
+index ad0c19d..46c7127 100644
+--- a/crates/skyward-ui/src/app/keys.rs
++++ b/crates/skyward-ui/src/app/keys.rs
+@@ -327,6 +327,11 @@ impl App {
+     /// on, found again, or the first in view when they have not been
+     /// anywhere on `pane` yet or theirs has gone from it.
+     pub(super) fn lit_on(&mut self, pane: Pane) -> Option<Spot> {
++        // The lock screen stands over the pages, and nothing on it is a
++        // control: the keys work the panel, not what is under the lock.
++        if self.locked {
++            return None;
++        }
+         let scroll = self.pane_resting(pane);
+         self.pane_spots(pane)?;
+         let spots = self.cached_spots(pane).expect("made above");
+diff --git a/crates/skyward-ui/src/app/manager.rs b/crates/skyward-ui/src/app/manager.rs
+index 12d5efd..c07dd11 100644
+--- a/crates/skyward-ui/src/app/manager.rs
++++ b/crates/skyward-ui/src/app/manager.rs
+@@ -276,7 +276,7 @@ impl App {
+                 self.say(self.state.lang.pick(said), now);
+             }
+             None => {
+-                self.wake(now);
++                self.wake_for(now, false);
+                 self.refresh();
+             }
+         }
+diff --git a/crates/skyward-ui/src/app/mod.rs b/crates/skyward-ui/src/app/mod.rs
+index cd95ff7..08abe6c 100644
+--- a/crates/skyward-ui/src/app/mod.rs
++++ b/crates/skyward-ui/src/app/mod.rs
+@@ -10,6 +10,7 @@ use crate::files::{self, FileType};
+ use crate::fling::{Fling, Tracker};
+ use crate::fmt;
+ use crate::focus::{self, Group, Spot, Stop};
++use crate::lock;
+ use crate::font::Fonts;
+ use crate::geom::Rect;
+ use crate::glow::{self, GlowClock};
+@@ -1169,6 +1170,11 @@ pub struct App {
+     charging: Option<Charging>,
+     charge_art: Option<charge::Art>,
+     charge_canvas: Option<Canvas>,
++    /// The lock screen: whether it stands over the pages, the time and the
++    /// day drawn for it, and the screen it is drawn on.
++    locked: bool,
++    lock_art: Option<lock::Art>,
++    lock_canvas: Option<Canvas>,
+     /// While a text field's cursor is up: the page, how many edits had
+     /// been typed, and when it came up whole on them. It shows for the
+     /// first half of each blink from then on, so it is whole again at each
+@@ -1266,6 +1272,9 @@ impl App {
+             charging: None,
+             charge_art: None,
+             charge_canvas: None,
++            locked: false,
++            lock_art: None,
++            lock_canvas: None,
+             blink: None,
+             edits: 0,
+             caret_shown: false,
+@@ -1478,11 +1487,14 @@ impl App {
+             fx.extend(self.held_entry(i));
+         }
+         let active = *self.active.get_or_insert(now);
++        // The lock screen holds the panel lit as the phone's own does: it
++        // is the panel the recovery went dark for, and it goes dark again
++        // once it has shown.
+         if let (true, Some(after)) = (self.display_on, SCREEN_OFF[self.state.screen_off]) {
+             let idle = now.saturating_sub(active);
+             if idle >= after {
+                 self.sleep(now);
+-            } else if idle >= after - dim_span(after) {
++            } else if !self.locked && idle >= after - dim_span(after) {
+                 self.bright.set(false, now);
+             }
+         }
+diff --git a/crates/skyward-ui/src/app/power.rs b/crates/skyward-ui/src/app/power.rs
+index 128a1ba..38e4f56 100644
+--- a/crates/skyward-ui/src/app/power.rs
++++ b/crates/skyward-ui/src/app/power.rs
+@@ -27,18 +27,42 @@ impl App {
+     }
+ 
+     /// Light the panel, as if just touched: the content comes up from as
+-    /// dark as it is.
++    /// dark as it is. A panel that went off on its own comes up with the
++    /// lock screen over it, as the phone's own does, which a touch on it
++    /// sends away. A cable going in lights the panel for the charging
++    /// screen instead, which is no one's to unlock.
+     pub(super) fn wake(&mut self, now: u64) {
++        self.wake_for(now, true);
++    }
++
++    /// Light the panel for what comes up over it: the lock screen where
++    /// `locking`, else only what was already to show. Only the user's own
++    /// hand locks the panel: what the recovery lights it for — a cable, an
++    /// installer waiting on a choice, an erase that has ended — comes up
++    /// with no lock screen over it, so it is read and acted on at once.
++    pub(super) fn wake_for(&mut self, now: u64, locking: bool) {
+         if !self.display_on {
+             self.display_on = true;
+             self.dirty = true;
+             self.darkening = None;
+             self.curtain.set(true, now);
++            self.locked = locking;
+         }
+         self.woke_at = Some(now);
+         self.stir(now);
+     }
+ 
++    /// Send the lock screen away for the pages under it.
++    pub(super) fn unlock_screen(&mut self, now: u64) {
++        if self.locked {
++            self.locked = false;
++            self.lock_art = None;
++            self.lock_canvas = None;
++            self.dirty = true;
++        }
++        self.stir(now);
++    }
++
+     /// A charger or a computer was attached, `cable_in`, or taken away: the
+     /// dark panel lights, and a lit one stays at full brightness for the
+     /// screen-off time from now, as on the phone's own system. A cable
+@@ -59,7 +83,7 @@ impl App {
+         if self.display_on {
+             self.stir(now);
+         } else {
+-            self.wake(now);
++            self.wake_for(now, false);
+         }
+     }
+ 
+@@ -312,7 +336,25 @@ mod tests {
+         press(&mut app, Key::Power, 200);
+         assert!(app.display_on());
+         tap_at(&mut app, &f, &i, Action::Open(Screen::Settings), 700);
+-        assert_eq!(app.screen(), Screen::Settings, "a tap on the lit panel does");
++        assert_eq!(app.screen(), Screen::Home, "the first tap sends the lock screen away, and presses nothing");
++        tap_at(&mut app, &f, &i, Action::Open(Screen::Settings), 800);
++        assert_eq!(app.screen(), Screen::Settings, "a tap on the panel under it does");
++    }
++
++    #[test]
++    fn the_lock_screen_keeps_every_key_but_the_power_key_and_turns_off_on_that() {
++        let (f, i) = (fonts(), info());
++        let mut app = App::new(Screen::Home, W, H, PPD);
++        press(&mut app, Key::Power, 0);
++        assert!(!app.display_on());
++        press(&mut app, Key::Power, 100);
++        assert!(app.display_on(), "the power key lights the panel");
++        let (x, y) = spot(&mut app, &f, &i, Action::Open(Screen::Settings));
++        let _ = (x, y);
++        assert_eq!(press(&mut app, Key::VolumeDown, 200), Vec::new(), "a key does nothing to the lock screen");
++        assert_eq!(app.screen(), Screen::Home);
++        assert_eq!(press(&mut app, Key::Power, 600), vec![Effect::Ticks], "the power key turns the panel off, ticking the motor");
++        assert!(!app.display_on());
+     }
+ 
+     #[test]
+diff --git a/crates/skyward-ui/src/app/relabel.rs b/crates/skyward-ui/src/app/relabel.rs
+index 0a1409e..e407497 100644
+--- a/crates/skyward-ui/src/app/relabel.rs
++++ b/crates/skyward-ui/src/app/relabel.rs
+@@ -40,7 +40,7 @@ impl App {
+         let job = self.state.relabel.as_mut().expect("only work under way ends");
+         job.stopping = false;
+         job.outcome = Some(end);
+-        self.wake(now);
++        self.wake_for(now, false);
+         self.refresh();
+     }
+ }
+diff --git a/crates/skyward-ui/src/app/skyward.rs b/crates/skyward-ui/src/app/skyward.rs
+index b27f6b7..6c92f88 100644
+--- a/crates/skyward-ui/src/app/skyward.rs
++++ b/crates/skyward-ui/src/app/skyward.rs
+@@ -80,7 +80,7 @@ impl App {
+         let job = self.state.skyward_job.as_mut().expect("only an update under way ends");
+         job.stopping = false;
+         job.outcome = Some(end);
+-        self.wake(now);
++        self.wake_for(now, false);
+         self.refresh();
+     }
+ }
+diff --git a/crates/skyward-ui/src/app/update.rs b/crates/skyward-ui/src/app/update.rs
+index 255bb4a..d898442 100644
+--- a/crates/skyward-ui/src/app/update.rs
++++ b/crates/skyward-ui/src/app/update.rs
+@@ -82,7 +82,7 @@ impl App {
+         job.stopping = false;
+         job.outcome = Some(end);
+         self.state.have = have;
+-        self.wake(now);
++        self.wake_for(now, false);
+         self.refresh();
+     }
+ }
+diff --git a/crates/skyward-ui/src/app/wipe.rs b/crates/skyward-ui/src/app/wipe.rs
+index fcf4062..227d3da 100644
+--- a/crates/skyward-ui/src/app/wipe.rs
++++ b/crates/skyward-ui/src/app/wipe.rs
+@@ -123,7 +123,7 @@ impl App {
+         erase.progress = None;
+         let data_gone = erase.parts.iter().position(|&p| p == Part::Data).is_some_and(|k| k < erase.done);
+         if outcome.is_err() || !erase.asked {
+-            self.wake(now);
++            self.wake_for(now, false);
+         }
+         if data_gone {
+             self.state.data = Data::Erased;
+diff --git a/crates/skyward-ui/src/lib.rs b/crates/skyward-ui/src/lib.rs
+index c9bd535..c531cc5 100644
+--- a/crates/skyward-ui/src/lib.rs
++++ b/crates/skyward-ui/src/lib.rs
+@@ -12,6 +12,7 @@ pub mod geom;
+ pub mod glow;
+ pub mod icons;
+ pub mod lang;
++pub mod lock;
+ pub mod motion;
+ pub mod pages;
+ pub mod search;
+diff --git a/cur/crates/skyward-ui/src/lock.rs b/crates/skyward-ui/src/lock.rs
+new file mode 100644
+index 0000000..9a77412
+--- /dev/null
++++ b/crates/skyward-ui/src/lock.rs
+@@ -0,0 +1,93 @@
++//! The lock screen, shown as the panel lights again after it went off on
++//! its own: the time large on black, the day under it, and a line saying
++//! what a touch does. As on the phone's own system, a finger on it unlocks
++//! the pages the recovery left.
++
++use crate::canvas::Canvas;
++use crate::color::Rgba;
++use crate::fmt;
++use crate::font::Fonts;
++use crate::lang::Lang;
++use crate::sprite::Sprite;
++use crate::texts;
++use crate::theme::Metrics;
++use crate::fmt::TimeZone;
++
++/// The time's weight and size in dp, and where its middle sits, as a share
++/// of the screen's height from its top. The day and the line go under it at
++/// these sizes, this far below.
++const TIME_WEIGHT: f32 = 300.0;
++const TIME_DP: f32 = 76.0;
++const TIME_AT: f32 = 0.38;
++const DAY_DP: f32 = 19.0;
++const DAY_GAP_DP: f32 = 18.0;
++const HINT_DP: f32 = 14.0;
++const HINT_GAP_DP: f32 = 120.0;
++
++const BLACK: Rgba = Rgba::rgb(0, 0, 0);
++const INK: Rgba = Rgba::rgb(255, 255, 255);
++const DIM_INK: Rgba = Rgba { r: 255, g: 255, b: 255, a: 140 };
++
++/// The time and the day, drawn once for as long as they hold.
++pub struct Art {
++    shows: (String, String),
++    time: Sprite,
++    day: Sprite,
++    hint: Sprite,
++}
++
++impl Art {
++    pub fn new(f: &Fonts, m: &Metrics, l: Lang, clock: &str, day: &str) -> anyhow::Result<Art> {
++        let face = f.face(TIME_WEIGHT)?;
++        let (w, h) = (m.w as f32, m.h as f32);
++        let (tpx, dpx, hpx) = (m.dp(TIME_DP), m.dp(DAY_DP), m.dp(HINT_DP));
++        let baseline = h * TIME_AT + face.cap(tpx) / 2.0;
++        let pad = m.dp(8.0);
++        let probe = Canvas::new(1, 1);
++        let time = {
++            let tw = probe.text_width(&face, clock, tpx);
++            let x = (w - tw) / 2.0;
++            let box_h = (tpx * 1.6) as u32;
++            let top = baseline - tpx * 1.2;
++            Sprite::capture(x - pad, top, (tw + 2.0 * pad) as u32, box_h, |c, ox, oy| {
++                c.text(&face, clock, x + ox, baseline + oy, tpx, INK, None);
++            })
++        };
++        let day_art = {
++            let dw = probe.text_width(&f.body, day, dpx);
++            let x = (w - dw) / 2.0;
++            let cy = baseline + m.dp(DAY_GAP_DP) + dpx / 2.0;
++            Sprite::capture(x - pad, cy - dpx, (dw + 2.0 * pad) as u32, (dpx * 2.0) as u32, |c, ox, oy| {
++                c.text_vc(&f.body, day, x + ox, cy + oy, dpx, INK, None);
++            })
++        };
++        let hint = {
++            let text = l.pick(texts::lock::UNLOCK);
++            let hw = probe.text_width(&f.body, text, hpx);
++            let x = (w - hw) / 2.0;
++            let cy = baseline + m.dp(HINT_GAP_DP) + hpx / 2.0;
++            Sprite::capture(x - pad, cy - hpx, (hw + 2.0 * pad) as u32, (hpx * 2.0) as u32, |c, ox, oy| {
++                c.text_vc(&f.body, text, x + ox, cy + oy, hpx, DIM_INK, None);
++            })
++        };
++        Ok(Art { shows: (clock.to_string(), day.to_string()), time, day: day_art, hint })
++    }
++
++    /// Whether the art shows `clock` and `day` as they stand.
++    pub fn shows(&self, clock: &str, day: &str) -> bool {
++        self.shows == (clock.to_string(), day.to_string())
++    }
++}
++
++/// Draw the lock screen over the whole of `out`.
++pub fn draw(out: &mut Canvas, art: &Art) {
++    out.fill_rect(0.0, 0.0, out.w as f32, out.h as f32, BLACK);
++    art.time.draw(out, 0.0, 0.0, INK, 1.0);
++    art.day.draw(out, 0.0, 0.0, INK, 1.0);
++    art.hint.draw(out, 0.0, 0.0, DIM_INK, 1.0);
++}
++
++/// What the lock screen says the time and the day are, in `l` and `zone`.
++pub fn showing(l: Lang, unix: i64, zone: &TimeZone) -> (String, String) {
++    (fmt::clock(unix, zone), fmt::date(l, unix, zone))
++}

@@ -293,4 +293,39 @@ AddedSeriesHome By 愛君の名は 7.0.0ENH.apk
    `lsusb` 都看不见。规律是"别在 recovery 里连续折腾 USB"。
 3. `devices/lapis.toml` 里 `corner_radius = 0`。真实值在系统的 overlay 里，recovery
    不挂 system，取不到。只影响翻页动画的圆角。
-4. 上游 0.5.x 的 `[haptics]` 只认 qcom-hv-haptics，这台是 `si_haptic`，没有振动反馈。
+4. ~~上游 0.5.x 的 `[haptics]` 只认 qcom-hv-haptics，这台是 `si_haptic`，没有振动反馈。~~
+   已解决（2026-12-10），见第 9 节。
+
+## 9. 振动：si_haptic 会说内核的 force-feedback
+
+上游 `[haptics]` 那套看着是高通专属，其实它走的是内核标准 force-feedback 接口：
+找第一个带 `FF_PERIODIC` 的 `/dev/input` 设备，用 `EVIOCSFF` 上传效果、写 `EV_FF`
+事件播放。高通专属的只有合成波形的数据布局（`custom_fifo_data`）。sih 驱动的
+`sih_upload_effect` 只从 `custom_data` 读 3 个短整数：波形号、秒、毫秒——正是上游
+「播放芯片预置波形」那条路（`Click::Kept`）的格式。所以这台机器的振动**一行上游代码
+都不用改**，纯配置就能通。
+
+实机查明（root + adb，全部只读或短促播放）：
+
+| 事实 | 值 | 出处 |
+|---|---|---|
+| 驱动 | `si_haptic`（sih_haptic_688X，I2C 2-006b 的 LRA 芯片） | `getevent -pl`、sysfs |
+| FF 设备 | `/dev/input/event3`，全机唯一带 `FF_PERIODIC` | `getevent -pl` |
+| 共振频率 | `f0` 文件 = 1715（十分之一赫兹，即 171.5 Hz） | 芯片 sysfs |
+| 预置波形 | RAM 里 0~13 号，小米 HAL 的 `sys.haptic.*` 属性给着映射 | `getprop` |
+| 点击手感 | 4 号 = 系统的 `button_small`，28 ms，实机试放确认 | 自写探针 |
+| 模块依赖 | `si_haptic.ko` + `haptic.ko` 在 vendor_dlkm，用 `miev` 的符号，但 `modules.dep` 没记 | `lsmod`、`modules.dep` |
+
+探针是个 30 行的 C 程序（zig 交叉编译，静态链接）：上传 3 短整数的 `FF_CUSTOM`
+效果、写一次 `EV_FF`、200 ms 后 `EVIOCRMFF` 擦除。驱动回复 `kept=[4,0,28]`，和
+反汇编预期一致。力度从 25% 到 100% 都可感（驱动把幅度过自己的增益表）。
+
+改动两处：
+
+1. `devices/lapis.toml`：`[modules].load` 前面加 `miev`、`haptic`、`si_haptic`；
+   新增 `[haptics]` 段（`click = 4`、`ticks = 4`、`resonance` 指到芯片的 `f0`）。
+2. 上游补一个 `0007`：`[haptics]` 加可选的 `ticks` 波形号。不配的话 ticks 仍走
+   合成波形（高通专属布局），sih 会把它读成 0 号波形——不崩，但不对。
+
+遗留一条：recovery 里振动只用于触摸反馈，强度端点（0.25/1.0）是手感估的，之后
+在 recovery 里用 `skyward haptic --position` 校一轮更准。

@@ -1,0 +1,177 @@
+diff --git a/crates/skyward-sys/src/usb.rs b/crates/skyward-sys/src/usb.rs
+index 8e9d840..15dbdf5 100644
+--- a/crates/skyward-sys/src/usb.rs
++++ b/crates/skyward-sys/src/usb.rs
+@@ -4,6 +4,8 @@
+ 
+ use crate::{prop, set_prop, wait_prop};
+ use anyhow::{ensure, Result};
++use std::fs;
++use std::path::Path;
+ use std::sync::atomic::{AtomicBool, Ordering};
+ use std::thread;
+ use std::time::{Duration, Instant};
+@@ -26,7 +28,8 @@ pub fn set_mtp(on: bool) {
+ }
+ 
+ /// Ask init for `config` and wait until it is in place. Going to "none"
+-/// also waits for adbd to be gone, so its function is free.
++/// also waits for adbd to be gone and for the gadget to be taken apart, so
++/// the next configuration finds the controller and its function slots free.
+ pub fn set(config: &str, timeout: Duration) -> Result<()> {
+     set_prop("sys.usb.config", config)?;
+     wait_prop("sys.usb.state", config, timeout)?;
+@@ -36,10 +39,30 @@ pub fn set(config: &str, timeout: Duration) -> Result<()> {
+             ensure!(start.elapsed() < timeout, "adbd still runs {} ms after the port went to none", timeout.as_millis());
+             thread::sleep(Duration::from_millis(10));
+         }
++        // init takes the gadget apart in its own time: the UDC is written
++        // "none" and each function link removed. A configuration asked for
++        // before that is done finds the controller busy and the slot taken,
++        // and the port never comes back.
++        let udc = Path::new("/config/usb_gadget/g1/UDC");
++        let config_dir = Path::new("/config/usb_gadget/g1/configs/b.1");
++        while !gadget_free(udc, config_dir) {
++            ensure!(start.elapsed() < timeout, "the gadget is still bound {} ms after the port went to none", timeout.as_millis());
++            thread::sleep(Duration::from_millis(10));
++        }
+     }
+     Ok(())
+ }
+ 
++/// Whether init has taken the gadget apart: no controller is bound and no
++/// function is linked into the configuration.
++fn gadget_free(udc: &Path, config_dir: &Path) -> bool {
++    let unbound = fs::read_to_string(udc).map(|s| s.trim().is_empty()).unwrap_or(true);
++    let unlinked = fs::read_dir(config_dir)
++        .map(|d| d.flatten().all(|e| !e.file_name().to_string_lossy().starts_with('f')))
++        .unwrap_or(true);
++    unbound && unlinked
++}
++
+ /// Hand the port to `config` through "none", which stops the programs
+ /// serving it and takes every function off; init then sets the port up
+ /// once the programs behind the new configuration are ready.
+diff --git a/crates/skyward/src/ui.rs b/crates/skyward/src/ui.rs
+index 06374c8..ecc9cea 100644
+--- a/crates/skyward/src/ui.rs
++++ b/crates/skyward/src/ui.rs
+@@ -92,18 +92,7 @@ struct Backlight {
+ 
+ impl Backlight {
+     fn open() -> Result<Self> {
+-        let mut dirs: Vec<PathBuf> = fs::read_dir("/sys/class/backlight")
+-            .context("read /sys/class/backlight")?
+-            .map(|e| e.map(|e| e.path()))
+-            .collect::<std::io::Result<_>>()?;
+-        dirs.sort();
+-        // Qualcomm panels expose panel0-backlight; take it when present.
+-        let dir = dirs
+-            .iter()
+-            .find(|d| d.file_name().is_some_and(|n| n == "panel0-backlight"))
+-            .or(dirs.first())
+-            .ok_or_else(|| anyhow!("no backlight device"))?
+-            .clone();
++        let (dir, qualcomm) = Self::find()?;
+         let read = |name: &str| -> Result<u32> {
+             fs::read_to_string(dir.join(name))
+                 .with_context(|| format!("read {}/{name}", dir.display()))?
+@@ -111,11 +100,44 @@ impl Backlight {
+                 .parse()
+                 .with_context(|| format!("parse {name}"))
+         };
+-        let top = normal_max(read("max_brightness")?)?;
++        let max = read("max_brightness")?;
++        // A Qualcomm panel says in the device tree where its normal maximum
++        // sits in its range; the MediaTek panel of a phone of another
++        // platform keeps no such node, and its whole range is the slider's.
++        let top = if qualcomm { normal_max(max)? } else { max };
+         let level = read("brightness")?;
+         Ok(Backlight { path: dir.join("brightness"), top, level })
+     }
+ 
++    /// The backlight node, and whether it is a Qualcomm panel's. A Qualcomm
++    /// phone's driver makes `/sys/class/backlight`; a MediaTek phone keeps
++    /// its own among the LEDs, as `lcd-backlight`.
++    fn find() -> Result<(PathBuf, bool)> {
++        let nodes = |at: &str| -> Vec<PathBuf> {
++            let Ok(entries) = fs::read_dir(at) else { return Vec::new() };
++            let mut out: Vec<PathBuf> = entries.filter_map(|e| e.ok()).map(|e| e.path()).collect();
++            out.sort();
++            out
++        };
++        let panels = nodes("/sys/class/backlight");
++        // Qualcomm panels expose panel0-backlight; take it when present.
++        let panel = panels
++            .iter()
++            .find(|d| d.file_name().is_some_and(|n| n == "panel0-backlight"))
++            .or(panels.first());
++        if let Some(dir) = panel {
++            return Ok((dir.clone(), true));
++        }
++        let leds = nodes("/sys/class/leds");
++        let led = leds
++            .iter()
++            .find(|d| d.file_name().is_some_and(|n| n.to_string_lossy().ends_with("backlight")));
++        match led {
++            Some(dir) => Ok((dir.clone(), false)),
++            None => Err(anyhow!("no backlight device")),
++        }
++    }
++
+     /// Light the panel at `level` of its normal maximum, or turn it off
+     /// with `None`. The file is written only when the raw level changes.
+     fn show(&mut self, level: Option<f32>) -> Result<()> {
+@@ -1276,7 +1298,21 @@ impl<'a> Pages<'a> {
+         let inputs = Inputs::open(w, h, cfg.touch.writes.clone())?;
+         let started = Instant::now();
+         let control = Control::open()?;
+-        let haptics = cfg.haptics.as_ref().map(Haptics::open).transpose()?;
++        let haptics = match cfg.haptics.as_ref() {
++            Some(cfg) => match Haptics::open(cfg) {
++                Ok(h) => Some(h),
++                // A motor the kernel does not play through force-feedback
++                // effects, as this phone's driver does not, leaves the pages
++                // without one: the vibration a restart into fastboot plays
++                // would otherwise end the recovery, which init then starts
++                // again from the beginning.
++                Err(e) => {
++                    skyward_sys::kmsg(&format!("the motor is not played: {e:#}"))?;
++                    None
++                }
++            },
++            None => None,
++        };
+         let backlight = Backlight::open()?;
+         let first = match &request.work {
+             Work::Fastboot => Screen::Fastboot,
+@@ -1662,18 +1698,25 @@ impl<'a> Pages<'a> {
+         Ok(())
+     }
+ 
+-    /// One click of the motor, as strong as the settings say.
++    /// One click of the motor, as strong as the settings say. A motor the
++    /// driver will not play, as this phone's declares effects it does not
++    /// take, leaves the click undone: the pages go on without it.
+     fn click(&mut self) -> Result<()> {
+         if let Some(h) = &mut self.haptics {
+-            h.click(self.app.state.vibration)?;
++            if let Err(e) = h.click(self.app.state.vibration) {
++                skyward_sys::kmsg(&format!("the click is not played: {e:#}"))?;
++            }
+         }
+         Ok(())
+     }
+ 
+-    /// The motor's ticks of the screen going off.
++    /// The motor's ticks of the screen going off, undone as the click is
++    /// where the driver will not play them.
+     fn ticks(&mut self) -> Result<()> {
+         if let Some(h) = &mut self.haptics {
+-            h.ticks()?;
++            if let Err(e) = h.ticks() {
++                skyward_sys::kmsg(&format!("the ticks are not played: {e:#}"))?;
++            }
+         }
+         Ok(())
+     }

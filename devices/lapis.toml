@@ -23,8 +23,9 @@ sources = ["vendor_boot", "vendor_dlkm", "vendor", "system_dlkm"]
 # The touchscreen: Novatek's NT38771 over SPI behind Xiaomi's touch layer,
 # the one touch driver the phone's own modules.load lists. xiaomi_touch_common
 # is its dependency, which modules.dep brings in with it. This phone's first
-# stage loads neither, so a recovery has to.
-load = ["nt38771"]
+# stage loads neither, so a recovery has to. The haptic drivers ride along
+# the same way: miev first, then haptic, then si_haptic (see [haptics]).
+load = ["miev", "haptic", "si_haptic", "nt38771"]
 
 # The TEE's nodes. Its driver makes them root's alone — /dev/tee0 and
 # /dev/teepriv0 come out root:root 0600 — while the phone's key service runs
@@ -86,9 +87,22 @@ mounted = ["persist"]
 # libraries = ["/system/lib64", "/vendor/lib64"]
 # service = "android.hardware.wifi.supplicant.ISupplicant/default"
 
-# The phone vibrates through si_haptic, which Skyward's [haptics] does not
-# speak: it knows qcom-hv-haptics alone. Left out, and nothing but the
-# feedback of a touch is missing.
+# The vibration motor: Xiaomi's si_haptic driver over an LRA chip on I2C
+# (sih_haptic_688X at 2-006b). The driver registers a force-feedback input
+# device, /dev/input/event3, the one input device of the phone that takes
+# periodic effects, so Skyward plays the waveforms the chip keeps in its
+# RAM. Waveform 4 is the phone's own button_small click, 28 ms long, and
+# was tried on the motor. The resonant frequency stands in the chip's f0,
+# in tenths of a hertz (1715). The strengths were tried on the motor: the
+# driver maps the magnitude through its own gain levels, and 0.25 is the
+# lightest that comes through.
+# Its modules (si_haptic.ko, haptic.ko) live in vendor_dlkm and use symbols
+# of miev, which modules.dep does not name, so miev is loaded first.
+[haptics]
+click = 4
+ticks = 4
+resonance = "/sys/bus/i2c/drivers/sih_haptic_688X/2-006b/f0"
+strength = { lightest = 0.25, strongest = 1.0 }
 
 [update]
 server = "https://update.miui.com/updates/miotaV3.php"

@@ -53,8 +53,10 @@ fastboot reboot recovery
 | fastbootd | 可用。`fastboot reboot fastboot` 进得去，`snapshot-update-status` 在那边才有值 |
 | 格式化 data | 未验证。`/metadata` 在 recovery 里是只读的，重写 key 那一步会失败 |
 | Wi-Fi | 未做，也不打算做 |
-| 振动 | 没有。`si_haptic` 不属于上游 `[haptics]` 认识的那套 |
+| 振动 | **可用**。`si_haptic` 说内核 force-feedback 接口（`/dev/input/event3`），点击播芯片预置的 4 号波形 |
 | Skyward 自更新 | 不可用。上游写 `recovery` 分区，这台没有 |
+| 锁屏 | 可用。熄屏后点亮先出时间/日期，触摸解锁；电源键照常熄屏 |
+| 壁纸 | 可用。`/skyward/wallpaper.png`，滚动时不动，卡片半透明透出图片 |
 
 ## 这台机器的形状
 

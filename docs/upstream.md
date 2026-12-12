@@ -105,15 +105,24 @@ FBE 的 key 去解 data，挂不上。
 正确的判据是运行期证据：key 目录里**真的存在 `encrypted_key`** 才算整盘加密。这个改动
 不大，但需要看一眼 issue #70 的结论再定，所以我没把它写成 PR。
 
+### 6.3 `haptics.rs` 的 ticks 波形
+
+`[haptics]` 的 click 本来就有「播放驱动预置波形」和「合成采样」两条路，ticks 却
+写死走合成——而合成的数据布局是高通 `custom_fifo_data` 专属的，别的驱动读不懂
+（sih 会把它当成 0 号波形放出来）。0007 给 `[haptics]` 加可选的 `ticks` 波形号：
+配了就同样走预置波形，不配行为不变。23 台骁龙机不受影响，但 MTK 这类 sih 驱动的
+机器不用再忍受错放的息屏振动。
+
+这个补丁的起因和调研记录在 `docs/lapis.md` 第 9 节。
+
 ---
 
 ## 7. 我验证到哪一步
 
-- 六个 patch 逐个 `git apply --check` 通过；全部应用后 `cargo check --workspace` 通过
+- 七个 patch 逐个 `git apply --check` 通过；全部应用后 `cargo check --workspace` 通过
   （干净树上，38 s）。
 - 实机：`vendor_boot_a` 刷入后，显示、触摸、adb、MTP、刷包、备份恢复、`/data` 解密
-  （dm-default-key + TEE）全部跑通。
-- 未做：Wi-Fi（这个平台要动 `lk`，放弃）、格式化 data（`/metadata` 在 recovery 里只读）、
-  振动（`si_haptic` 不在 `[haptics]` 支持的范围内）。
+  （dm-default-key + TEE）、振动反馈（si_haptic 预置波形）全部跑通。
+- 未做：Wi-Fi（这个平台要动 `lk`，放弃）、格式化 data（`/metadata` 在 recovery 里只读）。
 
 完整的排查过程在 `docs/lapis.md`。

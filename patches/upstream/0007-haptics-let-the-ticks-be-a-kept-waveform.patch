@@ -1,0 +1,35 @@
+diff --git a/crates/skyward-config/src/lib.rs b/crates/skyward-config/src/lib.rs
+index 34f62d0..5d2bb71 100644
+--- a/crates/skyward-config/src/lib.rs
++++ b/crates/skyward-config/src/lib.rs
+@@ -231,6 +231,11 @@ pub struct Haptics {
+     /// driver plays the waveforms it keeps.
+     #[serde(default)]
+     pub click: Option<i16>,
++    /// The driver's number for the ticks waveform it keeps, on phones whose
++    /// driver plays the waveforms it keeps. Left out, the ticks are made
++    /// from samples at the motor's resonant frequency.
++    #[serde(default)]
++    pub ticks: Option<i16>,
+     /// The file the driver says the motor's resonant frequency in, in
+     /// tenths of a hertz whatever its label.
+     pub resonance: String,
+diff --git a/crates/skyward/src/haptics.rs b/crates/skyward/src/haptics.rs
+index 43e241f..30736fe 100644
+--- a/crates/skyward/src/haptics.rs
++++ b/crates/skyward/src/haptics.rs
+@@ -69,7 +69,13 @@ impl Haptics {
+                 Click::Samples { data: made(hz), rate: RATE }
+             }
+         };
+-        let ticks = Click::Samples { data: ticks(hz), rate: TICKS_RATE };
++        let ticks = match cfg.ticks {
++            Some(id) => {
++                eprintln!("haptics {}: ticks with waveform {id}", path.display());
++                Click::Kept(id)
++            }
++            None => Click::Samples { data: ticks(hz), rate: TICKS_RATE },
++        };
+         Ok(Haptics { dev, click, ticks, strength: cfg.strength, scale_samples: cfg.scale_samples, playing: Arc::new(Mutex::new(None)), clicks: 0 })
+     }
+ 

@@ -1,6 +1,6 @@
-# 只在本机成立的两个补丁
+# 只在本机成立的四个补丁
 
-这两个是让 v15 镜像能跑起来的东西，但**不要原样提交给上游**。原因和正确做法都写在下面。
+这几个是让本机镜像能跑起来、或者只对本机有意义的东西，但**不要原样提交给上游**。原因和正确做法都写在下面。
 
 ## `0001-binder-mark-syst.patch`
 
@@ -32,3 +32,56 @@ key 目录里 `encrypted_key`(92) / `keymaster_key_blob`(219) / `secdiscardable`
 
 **正确做法**：加运行期证据——key 目录里真的存在 `encrypted_key` 才算。上游 issue #70
 （未加密 data 被误判）的结论出来之后再定形态。
+
+## `0004-lock-screen-over-the-pages.patch`
+
+熄屏后先出锁屏（时间、日期、触摸解锁），再进主页；充电线插上时充电界面盖在锁屏
+之上。`locked` 在 `wake()`/`wake_for()` 里置位，`compose()` 在 `charge < 1.0` 分支
+里画锁屏，`tick` 在锁屏时不调暗。新增 `skyward-ui/src/lock.rs`，15 个语言的文案一起进。
+
+交互上定死了三条，都有测试守着：
+
+- **只有用户自己的手才上锁**。`wake()` 用于触摸/按键唤醒；充电线插上、安装器需要
+  用户选择、擦除结束等由程序点亮屏幕的场合一律走 `wake_for(now, false)`，不锁屏，
+  否则用户得先解锁才能看到结果。
+- **锁屏只吃触摸和非电源键**。第一下触摸只解锁、不触发按钮；电源键照常熄屏（带
+  振动 tick）；音量键、返回键什么也不做，也不解锁。
+- **锁屏下没有点亮任何控件**（`lit_on()` 直接返回 `None`），所以电源键不会误触
+  锁屏底下的按钮。
+
+**为什么不能提**：这是给这台机器加的功能，上游 recovery 没有锁屏这个概念，交互
+约定（第一下触摸只解锁、不触发按钮）与上游的"点亮即用"不同。
+
+## `0005-wallpaper-behind-the-home-page.patch`
+
+主页背后铺一张 `/skyward/wallpaper.png`，滚动时**壁纸不动**，卡片半透明透出图片。
+
+关键点：壁纸**不能**画进页面画布——`draw_rows()` 是按不同滚动位置分段懒绘制并缓存
+的，壁纸按页面坐标烘进去必然跟着滚。正确做法是 `pages::walled()` 返回全透明画布，
+`draw.rs::paint_page()` 里先用 `Wallpaper::paint()` 铺整屏，再用 `Canvas::lay_rows()`
+把页面按 alpha 叠上去。`Canvas::veil()` 只在壁纸平均亮度不够（浅色主题 <150、深色
+主题 >105）时蒙一层主题色，保证文字可读。
+
+`lay_rows()` 的合成做了同色段批量处理（卡片整行同色），整屏 1280×2772 一帧约
+10.5ms，比逐像素 `blend_px` 快 40%。
+
+**为什么不能提**：壁纸是设备级素材，上游不该带图；`set_wallpaper()` 是通用 API，
+但 `ramdisk::WALLPAPER` 和打包进 ramdisk 的 PNG 属于本机配置。
+
+## 应用顺序
+
+`upstream/0002` 的内容已经包含在 `local/0003` 里（同一个 backlight 改动），
+**两个不能都打**，按下面的顺序：
+
+```bash
+git apply patches/upstream/0001-*.patch
+git apply patches/upstream/000[3-7]-*.patch   # 跳过 0002
+git apply patches/local/0001-*.patch
+git apply patches/local/0002-*.patch
+git apply patches/local/0003-*.patch
+git apply patches/local/0004-*.patch
+git apply patches/local/0005-*.patch
+```
+
+这个顺序已在干净的 `v0.5.2` (f1a8297) 上验证：全部干净应用，`cargo check -p
+skyward-ui -p skyward` 通过，结果与出镜像用的源码树逐字节一致。

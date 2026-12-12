@@ -1,0 +1,779 @@
+diff --git a/crates/skyward/src/ui.rs b/crates/skyward/src/ui.rs
+index ecc9cea..49fe697 100644
+--- a/crates/skyward/src/ui.rs
++++ b/crates/skyward/src/ui.rs
+@@ -1332,6 +1332,18 @@ impl<'a> Pages<'a> {
+         };
+         let mut app = App::new(first, w, h, cfg.display.density as f32 / 160.0);
+         app.set_screen_corners(cfg.display.corner_radius as f32);
++        // The picture behind the home page, where the recovery carries one:
++        // a recovery without one, or with a picture that cannot be read,
++        // shows its own colour, and why goes to the kernel log.
++        let wallpaper = Path::new("/").join(skyward_config::ramdisk::WALLPAPER);
++        if wallpaper.exists() {
++            let mut why = Vec::new();
++            app.set_wallpaper(&wallpaper, w, h, skyward_ui::theme::Theme::dark(w, h, cfg.display.density as f32 / 160.0).pal.bg, &mut |m| why.push(m.to_string()));
++            match why.first() {
++                None => skyward_sys::kmsg(&format!("the wallpaper is drawn from {}", wallpaper.display()))?,
++                Some(m) => skyward_sys::kmsg(&format!("the wallpaper is not drawn: {m}"))?,
++            }
++        }
+         // The settings kept from the starts before are back before the first
+         // frame, and before file transfer starts with its switch and the time
+         // zone. The pages speak the language chosen then, or else the one the
+diff --git a/crates/skyward-config/src/lib.rs b/crates/skyward-config/src/lib.rs
+index 5d2bb71..c6bed07 100644
+--- a/crates/skyward-config/src/lib.rs
++++ b/crates/skyward-config/src/lib.rs
+@@ -15,6 +15,8 @@ pub mod ramdisk {
+     /// The monospaced typeface's licence, which travels with every copy of
+     /// it.
+     pub const MONO_LICENSE: &str = "skyward/KirkMono-OFL.txt";
++    /// The picture behind the home page, where the recovery carries one.
++    pub const WALLPAPER: &str = "skyward/wallpaper.png";
+     /// The recovery service binary init starts.
+     pub const RECOVERY: &str = "system/bin/recovery";
+     /// The first program of a system installed beside the installed one,
+diff --git a/new2/crates/skyward-ui/examples/bench.rs b/crates/skyward-ui/examples/bench.rs
+new file mode 100644
+index 0000000..8651e6f
+--- /dev/null
++++ b/crates/skyward-ui/examples/bench.rs
+@@ -0,0 +1,48 @@
++//! Times the parts of drawing a page over a wallpaper, so the cost of each
++//! is known without a phone: `cargo run --release --example bench`.
++
++use skyward_ui::color::Rgba;
++use skyward_ui::wallpaper::Wallpaper;
++use skyward_ui::{Canvas, Theme};
++
++const W: u32 = 1280;
++const H: u32 = 2772;
++
++fn main() {
++    let t = Theme::light(W, H, 3.0);
++    let paper = Wallpaper::read(std::path::Path::new("/home/fuko/wall/user_wall.png"), W, H, t.pal.bg)
++        .expect("the wallpaper");
++    let n = 100u32;
++    let mut out = Canvas::new(W, H);
++
++    let started = std::time::Instant::now();
++    for _ in 0..n {
++        paper.paint(&mut out);
++    }
++    println!("paint      {:>6.2} ms", started.elapsed().as_secs_f64() * 1000.0 / n as f64);
++
++    // A page as the home page comes to: clear, with cards laid on it.
++    let mut page = Canvas::filled(W, H, Rgba { r: 0, g: 0, b: 0, a: 0 });
++    let card = Rgba::rgb(255, 255, 255).with_alpha(165);
++    for k in 0..6 {
++        let y = 200.0 + k as f32 * 400.0;
++        page.fill_round_rect(28.0, y, W as f32 - 56.0, 340.0, 48.0, card);
++    }
++    let started = std::time::Instant::now();
++    for _ in 0..n {
++        out.lay_rows(&page, 0, H as i32, 0);
++    }
++    println!("lay_rows   {:>6.2} ms", started.elapsed().as_secs_f64() * 1000.0 / n as f64);
++
++    let started = std::time::Instant::now();
++    for _ in 0..n {
++        out.veil(t.pal.bg, 0.4);
++    }
++    println!("veil       {:>6.2} ms", started.elapsed().as_secs_f64() * 1000.0 / n as f64);
++
++    let started = std::time::Instant::now();
++    for _ in 0..n {
++        out.put_rows(&page, 0, H as i32, 0);
++    }
++    println!("put_rows   {:>6.2} ms", started.elapsed().as_secs_f64() * 1000.0 / n as f64);
++}
+diff --git a/crates/skyward-ui/examples/frames.rs b/crates/skyward-ui/examples/frames.rs
+index 541e737..eaf4412 100644
+--- a/crates/skyward-ui/examples/frames.rs
++++ b/crates/skyward-ui/examples/frames.rs
+@@ -185,7 +185,7 @@ fn renders(f: &Fonts, i: &DeviceInfo, only: Option<&str>, quiet: bool) {
+     for t in [Theme::light(W, H, PPD), Theme::light(W, H, PPD).pressed()] {
+         for screen in screens.into_iter().filter(|s| only.is_none_or(|o| format!("{s:?}") == o)) {
+             let time = |band| {
+-                let cx = Ctx { t: &t, f, info: i, state: &state, term: None, band };
++                let cx = Ctx { t: &t, f, info: i, state: &state, term: None, band, wallpaper: None };
+                 let mut ms: Vec<f64> = (0..5)
+                     .map(|_| {
+                         let t0 = Instant::now();
+diff --git a/new2/crates/skyward-ui/examples/shot.rs b/crates/skyward-ui/examples/shot.rs
+new file mode 100644
+index 0000000..5fe82b6
+--- /dev/null
++++ b/crates/skyward-ui/examples/shot.rs
+@@ -0,0 +1,86 @@
++//! Draws the home page over a wallpaper into a PNG, so the picture the
++//! panel would show can be looked at without a phone.
++//!
++//! Run with the directory holding the fonts, the wallpaper, and where the
++//! PNG goes: `cargo run --example shot -- <fonts> <wallpaper.png> <out.png>`
++//! and, after `dark`, with the dark theme.
++
++use skyward_info::{Battery, Boot, Charge, Cpu, DeviceInfo, Storage};
++use skyward_ui::app::Screen;
++use skyward_ui::{App, Canvas, Fonts, Theme};
++use skyward_vab::{Slot, SnapshotState};
++
++const W: u32 = 1280;
++const H: u32 = 2772;
++const PPD: f32 = 3.0;
++
++fn main() {
++    let args: Vec<String> = std::env::args().collect();
++    let dir = args.get(1).expect("the directory holding MiSansVF.ttf and KirkMono-Regular.ttf");
++    let paper = args.get(2).expect("the wallpaper PNG");
++    let out = args.get(3).expect("the PNG to write");
++    let dark = args.iter().any(|a| a == "dark");
++    let f = Fonts::load(format!("{dir}/MiSansVF.ttf"), 0, format!("{dir}/KirkMono-Regular.ttf")).expect("load the fonts");
++    let i = info();
++    let t = if dark { Theme::dark(W, H, PPD) } else { Theme::light(W, H, PPD) };
++    let mut app = App::new(Screen::Home, W, H, PPD);
++    app.state.dark = dark;
++    app.set_wallpaper(std::path::Path::new(paper), W, H, t.pal.bg, &mut |why| eprintln!("wallpaper: {why}"));
++    let mut screen = Canvas::new(W, H);
++    // A count of frames to time, so the cost of a frame can be known here
++    // rather than on the phone.
++    if let Some(n) = args.get(4).and_then(|n| n.parse::<u32>().ok()) {
++        let started = std::time::Instant::now();
++        for _ in 0..n {
++            app.compose(&mut screen, &f, &i, "12:34", 0);
++        }
++        let each = started.elapsed().as_secs_f64() * 1000.0 / n as f64;
++        println!("{n} frames, {each:.2} ms each");
++        return;
++    }
++    app.compose(&mut screen, &f, &i, "12:34", 0);
++    let mut png = Vec::new();
++    {
++        let mut enc = png::Encoder::new(&mut png, W, H);
++        enc.set_color(png::ColorType::Rgba);
++        enc.set_depth(png::BitDepth::Eight);
++        let mut w = enc.write_header().expect("write the PNG header");
++        w.write_image_data(&screen.data).expect("write the PNG");
++    }
++    std::fs::write(out, &png).expect("write the PNG to the file");
++    println!("wrote {out}: {} bytes", png.len());
++}
++
++fn info() -> DeviceInfo {
++    DeviceInfo {
++        model: "REDMI Note 15 Pro 5G".into(),
++        codename: "lapis".into(),
++        soc: None,
++        cpu: Cpu { cores: 8, max_khz: Some(2_600_000) },
++        ram_kib: 11_534_336,
++        panel: Some((W, H)),
++        screen: Some(6.83),
++        os_version: None,
++        android: None,
++        locale: None,
++        time_zone: None,
++        security_patch: None,
++        kernel: "6.1.115".into(),
++        storage: Storage { total: 238_000_000_000, free: None },
++        battery: Some(Battery {
++            level: 72,
++            charge: Charge::Charging,
++            temp: Some(320),
++            health: None,
++            cycles: None,
++            design: None,
++            full: None,
++            voltage: None,
++            quick: false,
++            plugged: true,
++        }),
++        slot: Some(Slot::A),
++        snapshot: SnapshotState::None,
++        boot: Boot { unlocked: None, verified: None },
++    }
++}
+diff --git a/crates/skyward-ui/src/app/draw.rs b/crates/skyward-ui/src/app/draw.rs
+index 0c24677..4ab0eb4 100644
+--- a/crates/skyward-ui/src/app/draw.rs
++++ b/crates/skyward-ui/src/app/draw.rs
+@@ -4,6 +4,11 @@
+ 
+ use super::*;
+ 
++/// How bright the screen has to be behind the words of a light page, and
++/// how dark behind those of a dark one, for them to stand out.
++const WORDS_ON_LIGHT: u8 = 150;
++const WORDS_ON_DARK: u8 = 105;
++
+ impl App {
+     /// What the status bar shows, its clock reading `clock`: the battery,
+     /// the network joined, the data partition's lock, the slot the system
+@@ -42,7 +47,7 @@ impl App {
+             let screen = self.screen();
+             for rows in std::mem::take(&mut self.stale) {
+                 let band = Band { rows, cols: (0, self.cols) };
+-                let cx = Ctx { t: &t, f, info, state: &self.state, term: self.term.as_ref(), band: Some(band) };
++                let cx = Ctx { t: &t, f, info, state: &self.state, term: self.term.as_ref(), band: Some(band), wallpaper: self.wallpaper.as_ref() };
+                 let fresh = pages::render(screen, &cx);
+                 let mut canvas = self.frame.take().expect("checked above").canvas;
+                 assert_eq!(canvas.h, fresh.canvas.h, "a page drawn again in part is as tall as it was");
+@@ -59,7 +64,7 @@ impl App {
+             let screen = self.screen();
+             let first = self.top().1.max(0.0) as u32;
+             let band = Band { rows: (first, first + self.h), cols: (0, wide.min(w)) };
+-            let cx = Ctx { t: &t, f, info, state: &self.state, term: self.term.as_ref(), band: Some(band) };
++            let cx = Ctx { t: &t, f, info, state: &self.state, term: self.term.as_ref(), band: Some(band), wallpaper: self.wallpaper.as_ref() };
+             let mut frame = pages::render(screen, &cx);
+             if hide_root_back {
+                 frame.back = false;
+@@ -129,7 +134,7 @@ impl App {
+         let held = frame.canvas.held();
+         let t = self.theme();
+         let band = Band { rows: (held.start, held.end), cols: (self.cols, wide) };
+-        let cx = Ctx { t: &t, f, info, state: &self.state, term: self.term.as_ref(), band: Some(band) };
++        let cx = Ctx { t: &t, f, info, state: &self.state, term: self.term.as_ref(), band: Some(band), wallpaper: self.wallpaper.as_ref() };
+         let part = pages::render(self.screen(), &cx).canvas;
+         self.frame.as_mut().expect("drawn above").canvas.replace(&part);
+         self.cols = wide;
+@@ -161,7 +166,7 @@ impl App {
+         let screen = self.screen();
+         for rows in bands {
+             let band = Band { rows, cols: (0, w) };
+-            let cx = Ctx { t: &t, f, info, state: &self.state, term: self.term.as_ref(), band: Some(band) };
++            let cx = Ctx { t: &t, f, info, state: &self.state, term: self.term.as_ref(), band: Some(band), wallpaper: self.wallpaper.as_ref() };
+             let part = pages::render(screen, &cx).canvas;
+             self.frame.as_mut().expect("drawn above").canvas.join(&part);
+         }
+@@ -375,7 +380,7 @@ impl App {
+             let (x, y, rw, rh) = row_part(press.rect, page);
+             let pressed = t.pressed();
+             let band = Band { rows: (y, y + rh), cols: (x, x + rw) };
+-            let cx = Ctx { t: &pressed, f, info, state: &self.state, term: self.term.as_ref(), band: Some(band) };
++            let cx = Ctx { t: &pressed, f, info, state: &self.state, term: self.term.as_ref(), band: Some(band), wallpaper: self.wallpaper.as_ref() };
+             let down = pages::render(screen, &cx).canvas;
+             assert_eq!((down.w, down.h), (page.w, page.h), "a page held down is laid out as it was");
+             self.row_art = Some((page.crop(x, y, rw, rh), down.crop(x, y, rw, rh)));
+@@ -506,14 +511,36 @@ impl App {
+             let (list_top, list_end) = span.unwrap_or((h, h));
+             let first = (-offset).clamp(0.0, h) as usize;
+             let last = (frame.canvas.h as f32 - offset).clamp(first as f32, list_top) as usize;
++            // The picture, where there is one, fills the screen first, and
++            // the page is laid over it: the page is clear where it shows
++            // none of itself, so the picture stays where it is while the
++            // page scrolls over it, and shows through the cards.
++            let paper = self.wallpaper.as_ref().filter(|_| screen == Screen::Home);
++            if let Some(paper) = paper {
++                paper.paint(out);
++                // A picture bright enough for the page's words to stand out
++                // over is shown as it is; one that is not is brought towards
++                // the page's own colour, only as far as it has to be.
++                let lum = paper.luma() as f32;
++                let (need, far) = if t.dark { (WORDS_ON_DARK as f32, lum) } else { (WORDS_ON_LIGHT as f32, 255.0 - lum) };
++                let short = (need - if t.dark { 255.0 - lum } else { lum }).max(0.0);
++                let level = if short <= 0.0 { 0.0 } else { (short / far.max(1.0)).min(1.0) };
++                out.veil(t.pal.bg, level);
++            }
+             if first < last {
+                 let from = offset as i32 + first as i32;
+-                out.put_rows(&frame.canvas, from, from + (last - first) as i32, first as i32);
++                let rows = (last - first) as i32;
++                match paper {
++                    Some(_) => out.lay_rows(&frame.canvas, from, from + rows, first as i32),
++                    None => out.put_rows(&frame.canvas, from, from + rows, first as i32),
++                }
++            }
++            if paper.is_none() {
++                out.fill_rect(0.0, 0.0, out.w as f32, first as f32, frame.bg);
++                out.fill_rect(0.0, last as f32, out.w as f32, list_top - last as f32, frame.bg);
++                let below = list_end.max(last as f32);
++                out.fill_rect(0.0, below, out.w as f32, h - below, frame.bg);
+             }
+-            out.fill_rect(0.0, 0.0, out.w as f32, first as f32, frame.bg);
+-            out.fill_rect(0.0, last as f32, out.w as f32, list_top - last as f32, frame.bg);
+-            let below = list_end.max(last as f32);
+-            out.fill_rect(0.0, below, out.w as f32, h - below, frame.bg);
+             if let Some(rows) = &frame.rows {
+                 // A long list's rows on screen, each drawn when it first
+                 // shows. Those more than half a screen away are let go, and
+@@ -528,7 +555,7 @@ impl App {
+                             let (f, info) = fresh.expect("a page drawn again as it last showed has its rows in view drawn");
+                             let mut c = self.spare.pop().unwrap_or_else(|| Canvas::new(out.w, 0));
+                             c.resize((rows.edges[i + 1] - rows.edges[i]) as u32);
+-                            let cx = Ctx { t, f, info, state: &self.state, term: self.term.as_ref(), band: None };
++                            let cx = Ctx { t, f, info, state: &self.state, term: self.term.as_ref(), band: None, wallpaper: self.wallpaper.as_ref() };
+                             pages::row(screen, &cx, i, &mut c);
+                             self.drawn.push((i, c));
+                             self.drawn.len() - 1
+@@ -813,7 +840,7 @@ mod tests {
+         ];
+         for t in [Theme::light(W, H, PPD), Theme::dark(W, H, PPD).pressed()] {
+             for screen in screens {
+-                let cx = |band| Ctx { t: &t, f: &f, info: &i, state: &state, term: None, band };
++                let cx = |band| Ctx { t: &t, f: &f, info: &i, state: &state, term: None, band, wallpaper: None };
+                 let whole = pages::render(screen, &cx(None)).canvas;
+                 let row = whole.w as usize * 4;
+                 let differs = |c: &Canvas| c.data.chunks(row).zip(whole.data.chunks(row)).position(|(a, b)| a != b);
+@@ -858,7 +885,7 @@ mod tests {
+             bands += 1;
+         }
+         let t = app.theme();
+-        let whole = pages::render(Screen::Settings, &Ctx { t: &t, f: &f, info: &i, state: &app.state, term: None, band: None }).canvas;
++        let whole = pages::render(Screen::Settings, &Ctx { t: &t, f: &f, info: &i, state: &app.state, term: None, band: None, wallpaper: None }).canvas;
+         let page = &app.frame.as_ref().unwrap().canvas;
+         assert!(whole.h > H + H / 4, "a page well over a screen long, drawn in {bands} more bands");
+         assert!(page.whole() && page.data == whole.data, "the page drawn a band at a time is the page drawn whole");
+@@ -872,7 +899,7 @@ mod tests {
+         app.compose(&mut out, &f, &i, "12:00", 0);
+         let anew = |app: &App| {
+             let t = app.theme();
+-            pages::render(Screen::Search, &Ctx { t: &t, f: &f, info: &i, state: &app.state, term: None, band: None })
++            pages::render(Screen::Search, &Ctx { t: &t, f: &f, info: &i, state: &app.state, term: None, band: None, wallpaper: None })
+         };
+         for cap in [Cap::Char('b'), Cap::Char('f'), Cap::Space, Cap::Backspace, Cap::Shift, Cap::Char('q')] {
+             let (x, y) = spot(&mut app, &f, &i, Action::Type(cap));
+diff --git a/crates/skyward-ui/src/app/mod.rs b/crates/skyward-ui/src/app/mod.rs
+index 08abe6c..58dc7d4 100644
+--- a/crates/skyward-ui/src/app/mod.rs
++++ b/crates/skyward-ui/src/app/mod.rs
+@@ -1170,6 +1170,8 @@ pub struct App {
+     charging: Option<Charging>,
+     charge_art: Option<charge::Art>,
+     charge_canvas: Option<Canvas>,
++    /// The wallpaper behind the home page, where the recovery carries one.
++    wallpaper: Option<crate::wallpaper::Wallpaper>,
+     /// The lock screen: whether it stands over the pages, the time and the
+     /// day drawn for it, and the screen it is drawn on.
+     locked: bool,
+@@ -1219,6 +1221,20 @@ pub struct App {
+ }
+ 
+ impl App {
++    /// Lay the picture in `path` behind the home page, where the recovery
++    /// carries one: read at the panel's size `w` by `h`, in `fill` where it
++    /// does not reach. A picture that cannot be read leaves the pages as
++    /// they were, and why goes to `why`.
++    pub fn set_wallpaper(&mut self, path: &std::path::Path, w: u32, h: u32, fill: Rgba, why: &mut dyn FnMut(&str)) {
++        match crate::wallpaper::Wallpaper::read(path, w, h, fill) {
++            Ok(paper) => {
++                self.wallpaper = Some(paper);
++                self.dirty = true;
++            }
++            Err(e) => why(&format!("{e:#}")),
++        }
++    }
++
+     pub fn new(start: Screen, w: u32, h: u32, px_per_dp: f32) -> Self {
+         let split = crate::theme::is_split(w, h, px_per_dp).then(|| split::Split::new(w, h, px_per_dp));
+         let stack = if split.is_some() && start == Screen::Home {
+@@ -1272,6 +1288,7 @@ impl App {
+             charging: None,
+             charge_art: None,
+             charge_canvas: None,
++            wallpaper: None,
+             locked: false,
+             lock_art: None,
+             lock_canvas: None,
+diff --git a/crates/skyward-ui/src/app/split.rs b/crates/skyward-ui/src/app/split.rs
+index 37f419b..f641ada 100644
+--- a/crates/skyward-ui/src/app/split.rs
++++ b/crates/skyward-ui/src/app/split.rs
+@@ -287,7 +287,7 @@ impl App {
+                 sp.row_press = None;
+             }
+             if sp.frame.is_none() {
+-                let cx = Ctx { t: &t, f, info, state: &self.state, term, band: None };
++                let cx = Ctx { t: &t, f, info, state: &self.state, term, band: None, wallpaper: None };
+                 let frame = pages::home_with_active(&cx, desired_active);
+                 sp.height = frame.height(&t);
+                 sp.frame = Some(frame);
+@@ -324,7 +324,7 @@ impl App {
+             let (x, y, rw, rh) = row_part(press.rect, page);
+             let pressed = t.pressed();
+             let band = Band { rows: (y, y + rh), cols: (x, x + rw) };
+-            let cx = Ctx { t: &pressed, f, info, state, term, band: Some(band) };
++            let cx = Ctx { t: &pressed, f, info, state, term, band: Some(band), wallpaper: None };
+             let down = pages::home_with_active(&cx, desired_active).canvas;
+             assert_eq!((down.w, down.h), (page.w, page.h), "a sidebar row held down lays out identically");
+             sp.row_art = Some((page.crop(x, y, rw, rh), down.crop(x, y, rw, rh)));
+diff --git a/crates/skyward-ui/src/app/systems.rs b/crates/skyward-ui/src/app/systems.rs
+index fa8ffa9..fe83246 100644
+--- a/crates/skyward-ui/src/app/systems.rs
++++ b/crates/skyward-ui/src/app/systems.rs
+@@ -197,7 +197,7 @@ mod tests {
+             let mut app = App::new(Screen::Home, W, H, PPD);
+             (app.state.dual_boot, app.state.systems) = (true, Some(Ok(systems)));
+             let t = app.theme();
+-            let cx = Ctx { t: &t, f: &f, info: &i, state: &app.state, term: None, band: None };
++            let cx = Ctx { t: &t, f: &f, info: &i, state: &app.state, term: None, band: None, wallpaper: None };
+             pages::render(Screen::Home, &cx).canvas.data.clone()
+         };
+         assert!(named(two_systems()) != named(Overview { other_starts: true, ..two_systems() }), "the home page names the one that starts");
+@@ -232,7 +232,7 @@ mod tests {
+         let mut app = App::new(Screen::Systems, W, H, PPD);
+         (app.state.dual_boot, app.state.systems) = (true, Some(Ok(systems)));
+         let t = app.theme();
+-        let cx = Ctx { t: &t, f, info: i, state: &app.state, term: None, band: None };
++        let cx = Ctx { t: &t, f, info: i, state: &app.state, term: None, band: None, wallpaper: None };
+         pages::render(Screen::Systems, &cx).canvas.data.clone()
+     }
+ 
+diff --git a/crates/skyward-ui/src/canvas.rs b/crates/skyward-ui/src/canvas.rs
+index 6d4a67b..e964993 100644
+--- a/crates/skyward-ui/src/canvas.rs
++++ b/crates/skyward-ui/src/canvas.rs
+@@ -372,6 +372,28 @@ impl Canvas {
+         }
+     }
+ 
++    /// Bring every pixel of this canvas `level` of the way towards
++    /// `color`, keeping it opaque: a veil over the picture behind the page,
++    /// laid only as thick as the words over it need.
++    pub fn veil(&mut self, color: Rgba, level: f32) {
++        let a = (level.clamp(0.0, 1.0) * 256.0).round() as u32;
++        if a == 0 {
++            return;
++        }
++        if a >= 256 {
++            self.clear(color);
++            return;
++        }
++        let (r, g, b) = (color.r as u32, color.g as u32, color.b as u32);
++        for p in self.data.as_chunks_mut::<4>().0 {
++            for (k, to) in [r, g, b].into_iter().enumerate() {
++                let from = p[k] as u32;
++                p[k] = ((from * (256 - a) + to * a + 128) >> 8) as u8;
++            }
++            p[3] = 255;
++        }
++    }
++
+     /// Lay `layer`, whose top-left corner goes at (`x`, `y`), over this
+     /// opaque canvas at `alpha` of its strength.
+     pub fn lay(&mut self, layer: &Canvas, x: i32, y: i32, alpha: f32) {
+@@ -537,6 +559,95 @@ impl Canvas {
+         out
+     }
+ 
++    /// Lay the rows `from..to` of `src`, as wide as this canvas, over it
++    /// with their top row at `y`, each pixel at its own alpha: the rows
++    /// past either edge are left out, and so are the pixels that are clear.
++    pub fn lay_rows(&mut self, src: &Canvas, from: i32, to: i32, y: i32) {
++        assert_eq!(src.w, self.w, "the rows span the canvas");
++        assert!(self.whole(), "rows are laid on a whole canvas");
++        assert_eq!(src.cols(), 0..src.w, "the rows laid are held whole");
++        let skip = (-from).max(0);
++        let (from, to, y) = (from + skip, to.min(src.h as i32), y + skip);
++        let n = (to - from).max(0);
++        let first = (-y).clamp(0, n);
++        let last = (self.h as i32 - y).clamp(first, n);
++        if first == last {
++            return;
++        }
++        let held = src.held();
++        assert!(held.start as i32 <= from + first && from + last <= held.end as i32, "the rows laid are held");
++        let row = self.w as usize * 4;
++        for k in first..last {
++            let at = src.at(0, from + k);
++            let srow = &src.data[at..at + row];
++            let dst = &mut self.data[(y + k) as usize * row..(y + k + 1) as usize * row];
++            // The alphas of the row are looked at once: a row laid wholly
++            // is copied, one clear wholly is left, and only a row laid in
++            // part is worked out pixel by pixel.
++            let mut opaque = true;
++            let mut any = false;
++            for s in srow.as_chunks::<4>().0 {
++                let a = s[3];
++                opaque &= a == 255;
++                any |= a != 0;
++                if !opaque && any {
++                    break;
++                }
++            }
++            if opaque {
++                dst.copy_from_slice(srow);
++                continue;
++            }
++            if !any {
++                continue;
++            }
++            // Over the opaque rows of a screen each colour byte is the same
++            // mix, divided by 255 with a shift and an add, exactly for the
++            // sums a mix makes: red and blue together, then green.
++            let by255 = |y: u32| ((y + 0x0001_0001 + ((y >> 8) & 0x00ff_00ff)) >> 8) & 0x00ff_00ff;
++            let src = srow.as_chunks::<4>().0;
++            let dpx = dst.as_chunks_mut::<4>().0;
++            let w = src.len();
++            let mut x = 0;
++            while x < w {
++                // The run of pixels laid in one colour, which a card is for
++                // most of its width: the colour's part of the mix is worked
++                // out once for the run.
++                let s0 = src[x];
++                let mut e = x + 1;
++                while e < w && src[e] == s0 {
++                    e += 1;
++                }
++                let a = s0[3] as u32;
++                if a == 0 {
++                    x = e;
++                    continue;
++                }
++                if a == 255 {
++                    for d in &mut dpx[x..e] {
++                        d.copy_from_slice(&s0);
++                    }
++                    x = e;
++                    continue;
++                }
++                let inv = 255 - a;
++                let lit_rb = (s0[0] as u32 | (s0[2] as u32) << 16) * a + 0x007f_007f;
++                let lit_g = s0[1] as u32 * a + 0x7f;
++                for d in &mut dpx[x..e] {
++                    if d[3] != 255 {
++                        blend_px(d, Rgba { r: s0[0], g: s0[1], b: s0[2], a: s0[3] }, a);
++                        continue;
++                    }
++                    let v = u32::from_le_bytes(*d);
++                    let rb = by255(lit_rb + (v & 0x00ff_00ff) * inv);
++                    let g = by255(lit_g + ((v >> 8) & 0xff) * inv) & 0xff;
++                    *d = (rb | (g << 8) | 0xff00_0000).to_le_bytes();
++                }
++                x = e;
++            }
++        }
++    }
++
+     /// Copy the opaque `strip`, as wide as this canvas, over it with its top
+     /// row at `y`; rows past either edge are left out.
+     pub fn put(&mut self, strip: &Canvas, y: i32) {
+diff --git a/crates/skyward-ui/src/lib.rs b/crates/skyward-ui/src/lib.rs
+index c531cc5..87d7288 100644
+--- a/crates/skyward-ui/src/lib.rs
++++ b/crates/skyward-ui/src/lib.rs
+@@ -22,6 +22,7 @@ pub mod surface;
+ pub mod term;
+ pub(crate) mod texts;
+ pub mod theme;
++pub mod wallpaper;
+ pub mod widgets;
+ 
+ pub use app::App;
+diff --git a/crates/skyward-ui/src/pages.rs b/crates/skyward-ui/src/pages.rs
+index 98f51e2..a8ad692 100644
+--- a/crates/skyward-ui/src/pages.rs
++++ b/crates/skyward-ui/src/pages.rs
+@@ -39,6 +39,11 @@ const RED: Rgba = Rgba::rgb(0xfa, 0x38, 0x2e);
+ /// What every page draws from: style, typefaces, the device readings, and
+ /// what the pages hold, from the choices made on them to where the data
+ /// partition stands.
++/// How much of a card is laid on behind a wallpaper: most of it, so the
++/// words stay as easy to read as they are without one, and the picture
++/// shows through what is left.
++const CARD_ALPHA: u8 = 165;
++
+ pub struct Ctx<'a> {
+     pub t: &'a Theme,
+     pub f: &'a Fonts,
+@@ -49,6 +54,8 @@ pub struct Ctx<'a> {
+     /// The part of the page to draw; all of it if none is given. The page
+     /// is laid out whole either way.
+     pub band: Option<Band>,
++    /// The wallpaper behind the home page, where the recovery has one.
++    pub wallpaper: Option<&'a crate::wallpaper::Wallpaper>,
+ }
+ 
+ /// Rows `rows` of a page, and of them the columns `cols`, each from the
+@@ -163,6 +170,17 @@ fn sheet(cx: &Ctx, h: u32, bg: Rgba) -> Canvas {
+     Canvas::band(w, h, rows.0..rows.1, cols.0..cols.1, bg)
+ }
+ 
++/// A long page left clear behind the wallpaper: the cards and the words
++/// are drawn, and the picture the panel shows behind them is laid under
++/// them when the page is put on the screen, so it stays where it is while
++/// the page scrolls over it.
++fn walled(cx: &Ctx) -> Canvas {
++    let (w, h) = (cx.t.m.w, cx.t.m.h);
++    let long = h * 3;
++    let Band { rows, cols } = cx.band.unwrap_or(Band { rows: (0, long), cols: (0, w) });
++    Canvas::band(w, long, rows.0..rows.1, cols.0..cols.1, Rgba { r: 0, g: 0, b: 0, a: 0 })
++}
++
+ fn page(cx: &Ctx) -> Canvas {
+     sheet(cx, cx.t.m.h, cx.t.pal.bg)
+ }
+@@ -197,8 +215,22 @@ pub fn home(cx: &Ctx) -> Frame {
+ 
+ /// [`home`] with `active` screen highlighted for split-pane navigation sidebars.
+ pub fn home_with_active(cx: &Ctx, active: Option<Screen>) -> Frame {
++    // Behind a picture the cards let a part of it show through them, so the
++    // wallpaper is not hidden by the page drawn over it. Only the cards
++    // change; the rest of the theme is the one it is.
++    let mut let_through = *cx.t;
++    let papered;
++    let cx = match cx.wallpaper {
++        Some(_) => {
++            let_through.pal.card = let_through.pal.card.with_alpha(CARD_ALPHA);
++            let_through.hero.card = let_through.hero.card.with_alpha(CARD_ALPHA);
++            papered = Ctx { t: &let_through, ..*cx };
++            &papered
++        }
++        None => cx,
++    };
+     let (t, f, i, l) = (cx.t, cx.f, cx.info, cx.state.lang);
+-    let mut c = long_page(cx);
++    let mut c = if cx.wallpaper.is_some() { walled(cx) } else { long_page(cx) };
+     let mut out = Vec::new();
+     // The search bar is left room on the page and drawn over it, folding
+     // away as the page scrolls up.
+diff --git a/new2/crates/skyward-ui/src/wallpaper.rs b/crates/skyward-ui/src/wallpaper.rs
+new file mode 100644
+index 0000000..9b5e245
+--- /dev/null
++++ b/crates/skyward-ui/src/wallpaper.rs
+@@ -0,0 +1,145 @@
++//! The wallpaper behind the home page, read from a PNG in the ramdisk and
++//! covered to the panel's size: the picture is drawn where it fits, cut
++//! where it does not, and a recovery without one shows its own colour.
++
++use crate::canvas::Canvas;
++use crate::color::Rgba;
++use anyhow::{Context, Result};
++use std::path::Path;
++
++/// A wallpaper as it was read: the picture laid over the panel's size once,
++/// and the colour to show where it does not reach.
++pub struct Wallpaper {
++    art: Canvas,
++    fill: Rgba,
++    /// How bright the picture is on the whole, 0 to 255.
++    luma: u8,
++}
++
++impl Wallpaper {
++    /// The picture in `path`, laid over a canvas `w` by `h`: scaled to
++    /// cover it whole, the middle of the picture at the middle of the
++    /// screen, and the rest cut away. A picture smaller than the screen is
++    /// laid where it is, in the middle, on the theme's own colour.
++    pub fn read(path: &Path, w: u32, h: u32, fill: Rgba) -> Result<Wallpaper> {
++        let bytes = std::fs::read(path).with_context(|| format!("read {}", path.display()))?;
++        let mut decoder = png::Decoder::new(std::io::Cursor::new(&bytes));
++        decoder.set_transformations(png::Transformations::normalize_to_color8());
++        let mut reader = decoder.read_info().with_context(|| format!("read the PNG of {}", path.display()))?;
++        let mut buf = vec![0; reader.output_buffer_size()];
++        let info = reader.next_frame(&mut buf).with_context(|| format!("decode the PNG of {}", path.display()))?;
++        let (pw, ph) = (info.width, info.height);
++        anyhow::ensure!(pw > 0 && ph > 0, "{} holds a picture of no size", path.display());
++        let pixels = &buf[..info.buffer_size()];
++        let channels = match info.color_type {
++            png::ColorType::Grayscale => 1,
++            png::ColorType::GrayscaleAlpha => 2,
++            png::ColorType::Rgb => 3,
++            png::ColorType::Rgba => 4,
++            other => anyhow::bail!("{} holds a {other:?} picture", path.display()),
++        };
++        let at = |x: u32, y: u32, c: usize| -> u8 {
++            let i = (y as usize * pw as usize + x as usize) * channels + c;
++            pixels.get(i).copied().unwrap_or(0)
++        };
++        let mut art = Canvas::filled(w, h, fill);
++        // The scale that covers the screen, and where the picture's middle
++        // goes: its middle on the screen's.
++        let scale = (w as f32 / pw as f32).max(h as f32 / ph as f32);
++        let (dw, dh) = ((pw as f32 * scale) as u32, (ph as f32 * scale) as u32);
++        let (dx, dy) = (((w as i64 - dw as i64) / 2) as i32, ((h as i64 - dh as i64) / 2) as i32);
++        for y in 0..dh {
++            let sy = (y as f32 / scale) as u32;
++            if sy >= ph {
++                continue;
++            }
++            let ty = dy + y as i32;
++            if ty < 0 || ty >= h as i32 {
++                continue;
++            }
++            for x in 0..dw {
++                let sx = (x as f32 / scale) as u32;
++                if sx >= pw {
++                    continue;
++                }
++                let tx = dx + x as i32;
++                if tx < 0 || tx >= w as i32 {
++                    continue;
++                }
++                let (r, g, b, a) = match channels {
++                    1 => {
++                        let v = at(sx, sy, 0);
++                        (v, v, v, 255)
++                    }
++                    2 => {
++                        let v = at(sx, sy, 0);
++                        (v, v, v, at(sx, sy, 1))
++                    }
++                    3 => (at(sx, sy, 0), at(sx, sy, 1), at(sx, sy, 2), 255),
++                    _ => (at(sx, sy, 0), at(sx, sy, 1), at(sx, sy, 2), at(sx, sy, 3)),
++                };
++                art.blend(tx, ty, Rgba { r, g, b, a }, a as f32 / 255.0);
++            }
++        }
++        let sum: u64 = art
++            .data
++            .as_chunks::<4>()
++            .0
++            .iter()
++            .map(|p| (p[0] as u64 * 77 + p[1] as u64 * 151 + p[2] as u64 * 28) >> 8)
++            .sum();
++        let luma = (sum / (w as u64 * h as u64).max(1)).min(255) as u8;
++        Ok(Wallpaper { art, fill, luma })
++    }
++
++    /// Draw the wallpaper into `out`, whole.
++    pub fn draw(&self, out: &mut Canvas) {
++        out.blit_at(&self.art, 0, 0);
++    }
++
++    /// The pixels of row `y`, which the picture holds, as straight alpha.
++    pub fn row(&self, y: u32) -> &[u8] {
++        let stride = self.art.w as usize * 4;
++        &self.art.data[y as usize * stride..(y as usize + 1) * stride]
++    }
++
++    /// How bright the picture is on the whole, 0 to 255: a page whose words
++    /// would not stand out over it lays a veil of its own colour on it.
++    pub fn luma(&self) -> u8 {
++        self.luma
++    }
++
++    /// The width and height of the picture laid over the panel.
++    pub fn size(&self) -> (u32, u32) {
++        (self.art.w, self.art.h)
++    }
++
++    /// Fill `out` with the picture, its top at the panel's top: the rows of
++    /// the panel past the picture's height start it again, so the screen
++    /// holds the picture whatever the page in front of it does.
++    pub fn paint(&self, out: &mut Canvas) {
++        let (pw, ph) = (self.art.w, self.art.h);
++        // The picture is the panel's size, so most of the time it is copied
++        // straight over the screen.
++        if (pw, ph) == (out.w, out.h) && out.whole() {
++            out.blit_at(&self.art, 0, 0);
++            return;
++        }
++        let fill = self.fill;
++        for y in 0..out.h {
++            let row = self.row(y % ph);
++            out.paint_row(y, |x| {
++                if x >= pw as usize {
++                    return fill;
++                }
++                let i = x * 4;
++                Rgba { r: row[i], g: row[i + 1], b: row[i + 2], a: row[i + 3] }
++            });
++        }
++    }
++
++    /// The colour shown where the picture does not reach.
++    pub fn fill(&self) -> Rgba {
++        self.fill
++    }
++}

@@ -1,4 +1,4 @@
-# 可以提给上游的 6 个 patch
+# 可以提给上游的 7 个 patch
 
 基于 `kirklin/skyward` **v0.5.2**（`f1a8297`）。互相独立，顺序无关，每个都能单独
 `git apply`。
