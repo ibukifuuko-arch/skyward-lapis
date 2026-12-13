@@ -1,4 +1,4 @@
-# 只在本机成立的四个补丁
+# 只在本机成立的六个补丁
 
 这几个是让本机镜像能跑起来、或者只对本机有意义的东西，但**不要原样提交给上游**。原因和正确做法都写在下面。
 
@@ -32,6 +32,22 @@ version(1) 四件齐全，正是 StoredKey::load() 认的布局。
 
 **正确做法**：加运行期证据——key 目录里真的存在 encrypted_key 才算。上游 issue #70
 （未加密 data 被误判）的结论出来之后再定形态。
+
+## 0003-haptics-fall-back-when-the-motor-is-not-played.patch
+
+两件事：
+
+- skyward-ui/src/ui.rs 里 Haptics::open 的 Err 降级为 None（kmsg 记一行），不中断
+  启动。这台机器的 si_haptic 驱动在 EVIOCGBIT 里声明支持 FF_PERIODIC，EVIOCSFF
+  却返回 ENOTTY，Haptics::open 遍历设备时会报"no input device takes
+  force-feedback effects"，? 把错误抛出去 → recovery 退出 → init 重启 → 看起来
+  像"点重启就回到 recovery"。
+- skyward-sys/src/usb.rs 的 set()：sys.usb.config=none 之后要等
+  /config/usb_gadget/g1/UDC 为空、configs/b.1 下的 f* 链接全部消失，再切下一个
+  配置；init 拆 configfs 是异步的，不等就会切到一半失败。
+
+**为什么不能提**：降级是这台机器的驱动缺陷的绕法；上游没有"打开振动失败就放弃启动"
+的理由。
 
 ## 0004-lock-screen-over-the-pages.patch
 
@@ -68,6 +84,13 @@ lay_rows() 的合成做了同色段批量处理（卡片整行同色），整屏
 **为什么不能提**：壁纸是设备级素材，上游不该带图；set_wallpaper() 是通用 API，
 但 ramdisk::WALLPAPER 和打包进 ramdisk 的 PNG 属于本机配置。
 
+## 0006-credit-the-build-to-its-porter.patch
+
+关于页的版本行下面加一行署名：@Ibuki_Fuko（伊吹风子），版权行仍是上游的
+© 2026 Kirk Lin。HeroArt 多一个 credit 精灵，author 行下移一格。
+
+**为什么不能提**：纯本机 branding。
+
 ## 应用顺序
 
 upstream/0002 的内容已经包含在 local/0003 里（同一个 backlight 改动），
@@ -81,6 +104,7 @@ git apply patches/local/0002-*.patch
 git apply patches/local/0003-*.patch
 git apply patches/local/0004-*.patch
 git apply patches/local/0005-*.patch
+git apply patches/local/0006-*.patch
 ```
 
 这个顺序已在干净的 v0.5.2 (f1a8297) 上验证：全部干净应用，cargo check -p

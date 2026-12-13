@@ -1,0 +1,62 @@
+diff --git a/crates/skyward-ui/src/app/frame.rs b/crates/skyward-ui/src/app/frame.rs
+index 2c3bf0a..6574ab7 100644
+--- a/crates/skyward-ui/src/app/frame.rs
++++ b/crates/skyward-ui/src/app/frame.rs
+@@ -185,6 +185,7 @@ impl Fold {
+ pub struct HeroArt {
+     pub wordmark: Sprite,
+     pub version: Sprite,
++    pub credit: Sprite,
+     pub author: Sprite,
+     pub runs: Vec<Vec<Run>>,
+ }
+diff --git a/crates/skyward-ui/src/widgets.rs b/crates/skyward-ui/src/widgets.rs
+index 3f9792f..056d32b 100644
+--- a/crates/skyward-ui/src/widgets.rs
++++ b/crates/skyward-ui/src/widgets.rs
+@@ -2465,6 +2465,12 @@ const AUTHOR_BELOW_DP: f32 = 19.0;
+ 
+ /// Who made the recovery, a line under the version in its type.
+ pub fn author_line(t: &Theme, f: &Fonts, text: &str) -> Sprite {
++    hero_line(t, f, text, t.m.dp(AUTHOR_BELOW_DP * 2.0))
++}
++
++/// The name the build is credited to, a line between the version and the
++/// author's.
++pub fn credit_line(t: &Theme, f: &Fonts, text: &str) -> Sprite {
+     hero_line(t, f, text, t.m.dp(AUTHOR_BELOW_DP))
+ }
+ 
+diff --git a/crates/skyward-ui/src/app/draw.rs b/crates/skyward-ui/src/app/draw.rs
+index 4ab0eb4..c35c271 100644
+--- a/crates/skyward-ui/src/app/draw.rs
++++ b/crates/skyward-ui/src/app/draw.rs
+@@ -499,6 +499,7 @@ impl App {
+             let range = m.dp(ABOUT_LOGO_DP) - widgets::bar_bottom(t);
+             let v = (scroll / range).clamp(0.0, 1.0);
+             art.version.draw_scaled(out, 0.0, 0.0, 1.0 - 0.1 * v, t.hero.version, 1.0 - v);
++            art.credit.draw_scaled(out, 0.0, 0.0, 1.0 - 0.1 * v, t.hero.version, 1.0 - v);
+             art.author.draw_scaled(out, 0.0, 0.0, 1.0 - 0.1 * v, t.hero.version, 1.0 - v);
+             let l = ((scroll - range) / m.dp(ABOUT_LOGO_FADE_DP)).clamp(0.0, 1.0);
+             glow::ink_wordmark(out, &field, &glow.look().ink, &art.wordmark, 1.0 - 0.1 * l, 1.0 - l, fade, dither);
+diff --git a/crates/skyward-ui/src/pages.rs b/crates/skyward-ui/src/pages.rs
+index fbc54e2..3cefaf7 100644
+--- a/crates/skyward-ui/src/pages.rs
++++ b/crates/skyward-ui/src/pages.rs
+@@ -506,6 +506,8 @@ pub fn mount(cx: &Ctx) -> Frame {
+ 
+ /// Who made the recovery, as the About page names them under its version.
+ const AUTHOR: &str = "© 2026 Kirk Lin";
++/// Who this build is credited to, between the version and the copyright.
++const CREDIT: &str = "@Ibuki_Fuko（伊吹风子）";
+ 
+ /// About this device, modelled on the stock「我的设备」: the wordmark, the
+ /// version and its author over a moving colour field, and the summary,
+@@ -523,6 +525,7 @@ pub fn about(cx: &Ctx) -> Frame {
+     let art = HeroArt {
+         wordmark: widgets::wordmark(t, f, "Skyward", m.dp(233.7), m.dp(37.8)),
+         version: widgets::version_line(t, f, VERSION),
++        credit: widgets::credit_line(t, f, CREDIT),
+         author: widgets::author_line(t, f, AUTHOR),
+         runs: canvas.runs(),
+     };
