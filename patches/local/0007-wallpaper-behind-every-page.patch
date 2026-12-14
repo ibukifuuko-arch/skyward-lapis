@@ -1,0 +1,181 @@
+diff --git a/crates/skyward-ui/src/pages.rs b/crates/skyward-ui/src/pages.rs
+index 3cefaf7..0d6b992 100644
+--- a/crates/skyward-ui/src/pages.rs
++++ b/crates/skyward-ui/src/pages.rs
+@@ -43,7 +43,7 @@ const RED: Rgba = Rgba::rgb(0xfa, 0x38, 0x2e);
+ /// How much of a card is laid on behind a wallpaper: most of it, so the
+ /// words stay as easy to read as they are without one, and the picture
+ /// shows through what is left.
+-const CARD_ALPHA: u8 = 165;
++const CARD_ALPHA: u8 = 140;
+ 
+ pub struct Ctx<'a> {
+     pub t: &'a Theme,
+@@ -68,6 +68,21 @@ pub struct Band {
+ }
+ 
+ pub fn render(screen: Screen, cx: &Ctx) -> Frame {
++    // Behind a picture the cards let a part of it show through them, so the
++    // wallpaper is not hidden by the page drawn over it. Only the cards
++    // change; the rest of the theme is the one it is.
++    match cx.wallpaper {
++        Some(_) => {
++            let mut t = *cx.t;
++            t.pal.card = t.pal.card.with_alpha(CARD_ALPHA);
++            t.hero.card = t.hero.card.with_alpha(CARD_ALPHA);
++            render_pages(screen, &Ctx { t: &t, ..*cx })
++        }
++        None => render_pages(screen, cx),
++    }
++}
++
++fn render_pages(screen: Screen, cx: &Ctx) -> Frame {
+     match screen {
+         Screen::Decrypt => decrypt(cx),
+         Screen::Home => home(cx),
+@@ -186,12 +201,22 @@ fn walled(cx: &Ctx) -> Canvas {
+ }
+ 
+ fn page(cx: &Ctx) -> Canvas {
+-    sheet(cx, cx.t.m.h, cx.t.pal.bg)
++    sheet(cx, cx.t.m.h, ground(cx))
+ }
+ 
+ /// A canvas tall enough for a scrolling page; [`fit`] trims it to the content.
+ fn long_page(cx: &Ctx) -> Canvas {
+-    sheet(cx, cx.t.m.h * 3, cx.t.pal.bg)
++    sheet(cx, cx.t.m.h * 3, ground(cx))
++}
++
++/// What a page is laid on: the page colour, or nothing at all where the
++/// picture behind the pages shows through it.
++fn ground(cx: &Ctx) -> Rgba {
++    if cx.wallpaper.is_some() {
++        Rgba { r: 0, g: 0, b: 0, a: 0 }
++    } else {
++        cx.t.pal.bg
++    }
+ }
+ 
+ /// How tall a long page whose content ends at `bottom` is: to the bottom
+@@ -219,20 +244,6 @@ pub fn home(cx: &Ctx) -> Frame {
+ 
+ /// [`home`] with `active` screen highlighted for split-pane navigation sidebars.
+ pub fn home_with_active(cx: &Ctx, active: Option<Screen>) -> Frame {
+-    // Behind a picture the cards let a part of it show through them, so the
+-    // wallpaper is not hidden by the page drawn over it. Only the cards
+-    // change; the rest of the theme is the one it is.
+-    let mut let_through = *cx.t;
+-    let papered;
+-    let cx = match cx.wallpaper {
+-        Some(_) => {
+-            let_through.pal.card = let_through.pal.card.with_alpha(CARD_ALPHA);
+-            let_through.hero.card = let_through.hero.card.with_alpha(CARD_ALPHA);
+-            papered = Ctx { t: &let_through, ..*cx };
+-            &papered
+-        }
+-        None => cx,
+-    };
+     let (t, f, i, l) = (cx.t, cx.f, cx.info, cx.state.lang);
+     let mut c = if cx.wallpaper.is_some() { walled(cx) } else { long_page(cx) };
+     let mut out = Vec::new();
+@@ -2840,6 +2851,18 @@ fn listing(
+ /// Row `i` of the page's long list over the whole of `c`, sized for it,
+ /// drawn as the row comes into view.
+ pub fn row(screen: Screen, cx: &Ctx, i: usize, c: &mut Canvas) {
++    match cx.wallpaper {
++        Some(_) => {
++            let mut t = *cx.t;
++            t.pal.card = t.pal.card.with_alpha(CARD_ALPHA);
++            t.hero.card = t.hero.card.with_alpha(CARD_ALPHA);
++            row_pages(screen, &Ctx { t: &t, ..*cx }, i, c)
++        }
++        None => row_pages(screen, cx, i, c),
++    }
++}
++
++fn row_pages(screen: Screen, cx: &Ctx, i: usize, c: &mut Canvas) {
+     match screen {
+         Screen::RootModules => {
+             let (t, f, s) = (cx.t, cx.f, cx.state);
+diff --git a/crates/skyward-ui/src/app/draw.rs b/crates/skyward-ui/src/app/draw.rs
+index b24ef8b..5057b81 100644
+--- a/crates/skyward-ui/src/app/draw.rs
++++ b/crates/skyward-ui/src/app/draw.rs
+@@ -9,6 +9,13 @@ use super::*;
+ const WORDS_ON_LIGHT: u8 = 150;
+ const WORDS_ON_DARK: u8 = 105;
+ 
++/// The picture behind the pages. Every page draws over it but the About
++/// page, which draws a field of its own, and fastbootd, which stands on the
++/// stock recovery's ground.
++fn page_wallpaper(paper: &Option<crate::wallpaper::Wallpaper>, screen: Screen) -> Option<&crate::wallpaper::Wallpaper> {
++    paper.as_ref().filter(|_| !matches!(screen, Screen::About | Screen::Fastboot))
++}
++
+ impl App {
+     /// What the status bar shows, its clock reading `clock`: the battery,
+     /// the network joined, the data partition's lock, the slot the system
+@@ -47,7 +54,7 @@ impl App {
+             let screen = self.screen();
+             for rows in std::mem::take(&mut self.stale) {
+                 let band = Band { rows, cols: (0, self.cols) };
+-                let cx = Ctx { t: &t, f, info, state: &self.state, term: self.term.as_ref(), band: Some(band), wallpaper: self.wallpaper.as_ref() };
++                let cx = Ctx { t: &t, f, info, state: &self.state, term: self.term.as_ref(), band: Some(band), wallpaper: page_wallpaper(&self.wallpaper, screen) };
+                 let fresh = pages::render(screen, &cx);
+                 let mut canvas = self.frame.take().expect("checked above").canvas;
+                 assert_eq!(canvas.h, fresh.canvas.h, "a page drawn again in part is as tall as it was");
+@@ -64,7 +71,7 @@ impl App {
+             let screen = self.screen();
+             let first = self.top().1.max(0.0) as u32;
+             let band = Band { rows: (first, first + self.h), cols: (0, wide.min(w)) };
+-            let cx = Ctx { t: &t, f, info, state: &self.state, term: self.term.as_ref(), band: Some(band), wallpaper: self.wallpaper.as_ref() };
++            let cx = Ctx { t: &t, f, info, state: &self.state, term: self.term.as_ref(), band: Some(band), wallpaper: page_wallpaper(&self.wallpaper, screen) };
+             let mut frame = pages::render(screen, &cx);
+             if hide_root_back {
+                 frame.back = false;
+@@ -135,7 +142,7 @@ impl App {
+         let t = self.theme();
+         let screen = self.screen();
+         let band = Band { rows: (held.start, held.end), cols: (self.cols, wide) };
+-        let cx = Ctx { t: &t, f, info, state: &self.state, term: self.term.as_ref(), band: Some(band), wallpaper: self.wallpaper.as_ref() };
++        let cx = Ctx { t: &t, f, info, state: &self.state, term: self.term.as_ref(), band: Some(band), wallpaper: page_wallpaper(&self.wallpaper, screen) };
+         let part = pages::render(screen, &cx).canvas;
+         self.frame.as_mut().expect("drawn above").canvas.replace(&part);
+         self.cols = wide;
+@@ -167,7 +174,7 @@ impl App {
+         let screen = self.screen();
+         for rows in bands {
+             let band = Band { rows, cols: (0, w) };
+-            let cx = Ctx { t: &t, f, info, state: &self.state, term: self.term.as_ref(), band: Some(band), wallpaper: self.wallpaper.as_ref() };
++            let cx = Ctx { t: &t, f, info, state: &self.state, term: self.term.as_ref(), band: Some(band), wallpaper: page_wallpaper(&self.wallpaper, screen) };
+             let part = pages::render(screen, &cx).canvas;
+             self.frame.as_mut().expect("drawn above").canvas.join(&part);
+         }
+@@ -381,7 +388,7 @@ impl App {
+             let (x, y, rw, rh) = row_part(press.rect, page);
+             let pressed = t.pressed();
+             let band = Band { rows: (y, y + rh), cols: (x, x + rw) };
+-            let cx = Ctx { t: &pressed, f, info, state: &self.state, term: self.term.as_ref(), band: Some(band), wallpaper: self.wallpaper.as_ref() };
++            let cx = Ctx { t: &pressed, f, info, state: &self.state, term: self.term.as_ref(), band: Some(band), wallpaper: page_wallpaper(&self.wallpaper, screen) };
+             let down = pages::render(screen, &cx).canvas;
+             assert_eq!((down.w, down.h), (page.w, page.h), "a page held down is laid out as it was");
+             self.row_art = Some((page.crop(x, y, rw, rh), down.crop(x, y, rw, rh)));
+@@ -517,7 +524,7 @@ impl App {
+             // the page is laid over it: the page is clear where it shows
+             // none of itself, so the picture stays where it is while the
+             // page scrolls over it, and shows through the cards.
+-            let paper = self.wallpaper.as_ref().filter(|_| screen == Screen::Home);
++            let paper = self.wallpaper.as_ref().filter(|_| screen != Screen::Fastboot);
+             if let Some(paper) = paper {
+                 paper.paint(out);
+                 // A picture bright enough for the page's words to stand out
+@@ -557,7 +564,7 @@ impl App {
+                             let (f, info) = fresh.expect("a page drawn again as it last showed has its rows in view drawn");
+                             let mut c = self.spare.pop().unwrap_or_else(|| Canvas::new(out.w, 0));
+                             c.resize((rows.edges[i + 1] - rows.edges[i]) as u32);
+-                            let cx = Ctx { t, f, info, state: &self.state, term: self.term.as_ref(), band: None, wallpaper: self.wallpaper.as_ref() };
++                            let cx = Ctx { t, f, info, state: &self.state, term: self.term.as_ref(), band: None, wallpaper: page_wallpaper(&self.wallpaper, screen) };
+                             pages::row(screen, &cx, i, &mut c);
+                             self.drawn.push((i, c));
+                             self.drawn.len() - 1

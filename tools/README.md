@@ -39,6 +39,24 @@ python3 inject-file.py --fragment frag.bin --list
 
 字节级插入，不重排原有条目。用来放 VINTF 声明、子集化后的字体。
 
+## replace-entry.py — 换分片里任意一个文件
+
+```bash
+python3 replace-entry.py frag.bin MiSansVF-subset.ttf skyward/MiSansVF.ttf frag2.bin
+```
+
+和 replace-binary.py 一样重排 cpio，只是目标路径由参数给，不写死成 system/bin/recovery。
+
+## subset-font.py — 把完整字体子集化
+
+```bash
+python3 subset-font.py <完整 MiSansVF.ttf> <输出字体>
+```
+
+完整字体 20 MB，直接进 ramdisk 会把 vendor_boot 撑过分区上限（v16 就是这么卡在
+bootlogo 的）。子集版 4 MB 左右。字符表在 tools/font-unicodes.txt，界面加了新符号
+要先补进去。脚本跑完会检查 ©（）·—…「」@ 这些符号在不在，缺了直接报错。
+
 ## replace-binary.py — 换分片里的单个文件
 
 ```bash

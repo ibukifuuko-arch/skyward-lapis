@@ -1,4 +1,4 @@
-# 只在本机成立的六个补丁
+# 只在本机成立的七个补丁
 
 这几个是让本机镜像能跑起来、或者只对本机有意义的东西，但**不要原样提交给上游**。原因和正确做法都写在下面。
 
@@ -91,6 +91,19 @@ lay_rows() 的合成做了同色段批量处理（卡片整行同色），整屏
 
 **为什么不能提**：纯本机 branding。
 
+## 0007-wallpaper-behind-every-page.patch
+
+壁纸从"只铺主页"扩到所有页面，卡片透明度统一。
+
+- page() / long_page() 在壁纸存在时底色改成全透明，空白的部分露出图片
+- draw.rs 里壁纸的过滤条件从"只画主页"改成"除 fastbootd 外都画"；关于页走的是
+  hero 分支，本来就自己画渐变场，不受影响
+- 半透明卡片原来只在 home_with_active 里处理，现在挪到 pages::render 和 pages::row
+  的入口，所有页面的卡片一起透
+- CARD_ALPHA 165 → 140
+
+**为什么不能提**：依赖 0005 的壁纸和 0006 的署名，是这套本机 UI 的一部分。
+
 ## 应用顺序
 
 upstream/0002 的内容已经包含在 local/0003 里（同一个 backlight 改动），
@@ -105,6 +118,7 @@ git apply patches/local/0003-*.patch
 git apply patches/local/0004-*.patch
 git apply patches/local/0005-*.patch
 git apply patches/local/0006-*.patch
+git apply patches/local/0007-*.patch
 ```
 
 这个顺序已在干净的 v0.5.2 (f1a8297) 上验证：全部干净应用，cargo check -p
