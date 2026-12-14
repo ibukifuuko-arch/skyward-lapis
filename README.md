@@ -56,7 +56,7 @@ fastboot reboot recovery
 | 振动 | **可用**。si_haptic 说内核 force-feedback 接口（/dev/input/event3），点击播芯片预置的 4 号波形 |
 | Skyward 自更新 | 不可用。上游写 recovery 分区，这台没有 |
 | 锁屏 | 可用。熄屏后点亮先出时间/日期，触摸解锁；电源键照常熄屏 |
-| 壁纸 | 可用。/skyward/wallpaper.png，滚动时不动，卡片半透明透出图片 |
+| 壁纸 | 可用。/skyward/wallpaper.png |
 
 ## 这台机器的形状
 
