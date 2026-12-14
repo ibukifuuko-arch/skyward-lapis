@@ -42,14 +42,15 @@ fastboot reboot recovery
 
 ## 状态
 
-在真机上跑通并逐项验证过（2026-12-08）：
+在真机上跑过，每一项的实际状态如下（首次验证 2026-12-08，之后有更新）：
 
 | 项 | 状态 |
 |---|---|
 | 启动 / 显示 / 触摸 | 可用。背光走 /sys/class/leds/lcd-backlight，触摸是 Novatek NT38771 |
 | /data 解密 | **可用**。dm-default-key + TEE 解出的 key，用户 0 的文件也打开 |
 | adb root / MTP / 文件管理 | 可用 |
-| 刷包 / 分区备份与恢复 | 可用 |
+| 刷包（img 到分区）/ 分区备份与恢复 | 未验证。写分区这条路是通的——开发时一直用 dd 刷 vendor_boot，备份/恢复的页面没有在这台机器上完整走过一遍 |
+| 卡刷 zip 包 | 未验证 |
 | fastbootd | 可用。fastboot reboot fastboot 进得去，snapshot-update-status 在那边才有值 |
 | 格式化 data | 未验证。/metadata 在 recovery 里是只读的，重写 key 那一步会失败 |
 | Wi-Fi | 未做，也不打算做 |
@@ -128,13 +129,15 @@ fastboot reboot recovery
 
 ## 已知问题
 
-1. **/metadata 在 recovery 里只读**。读 key 没问题，但「格式化 data」要往
+1. **安装页、备份与恢复没有完整验证**。写分区的底层能力在（dd 刷过很多次），
+   但 Skyward 的安装页、备份与恢复流程在这台机器上只跑过一部分，结果不确定。
+2. **/metadata 在 recovery 里只读**。读 key 没问题，但「格式化 data」要往
    /metadata/vold/metadata_encryption/ 重写 key，那条路会失败。要做 factory reset
    得先重挂 rw，或让 Skyward 按 formattable 自己走一遍。
-2. **不要在 recovery 里连续折腾 USB**。这台机器上，连着跑 adb shell 里会创建 TEE
+3. **不要在 recovery 里连续折腾 USB**。这台机器上，连着跑 adb shell 里会创建 TEE
    会话的命令（比如手动敲 skyward keymint），USB gadget 会消失到 lsusb 都看不见，
    只能长按电源。一次做一件事，做完等它自己稳。
-3. 第一次进 recovery 时 keymint 会先崩几次再稳住，那是 tee-supplicant 还没起完成；
+4. 第一次进 recovery 时 keymint 会先崩几次再稳住，那是 tee-supplicant 还没起完成；
    /skyward/run/ 下有每个程序自己的 stderr。
 
 ## 与上游的关系
