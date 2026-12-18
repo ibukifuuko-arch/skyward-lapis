@@ -1,0 +1,1304 @@
+--- a/crates/skyward-backup/src/store.rs
++++ b/crates/skyward-backup/src/store.rs
+@@ -7,7 +7,7 @@
+ use serde::{Deserialize, Serialize};
+ use sha2::{Digest, Sha256};
+ use skyward_files::Ownership;
+-use std::fs::File;
++use std::fs::{self, File};
+ use std::io::{self, BufReader, Read, Write};
+ use std::path::{Path, PathBuf};
+ 
+@@ -172,6 +172,90 @@
+     }
+ }
+ 
++/// A part kept by another backup's files, taken one by one: the backup it
++/// is kept in, and the folder of the one it takes them from.
++pub struct Reuse {
++    folder: PathBuf,
++    name: String,
++    ownership: Ownership,
++    source: PathBuf,
++    /// The names this part's files take, in order.
++    names: Vec<String>,
++    /// The bytes its files take, those linked counting what the file
++    /// they are another name of does.
++    taken: u64,
++    /// The bytes of what the part holds taken so far.
++    done: u64,
++}
++
++impl Reuse {
++    /// Take every file of `stored` from the `source` folder into the part
++    /// called `name` in `folder`, each becoming the next file of this
++    /// part.
++    pub fn create(folder: &Path, name: &str, source: &Path, ownership: Ownership) -> Reuse {
++        Reuse { folder: folder.to_path_buf(), name: name.into(), ownership, source: source.to_path_buf(), names: Vec::new(), taken: 0, done: 0 }
++    }
++
++    /// Take `stored`'s next file, telling how far the part has come in
++    /// the bytes of what it holds: a file linked counts all of what the
++    /// part holds, one written afresh the share of it that file holds.
++    fn take(&mut self, stored: &Stored, k: usize, telling: &mut dyn FnMut(u64)) -> Result<()> {
++        let name = format!("{}.{:03}", self.name, self.names.len());
++        let to = self.folder.join(&name);
++        let from = self.source.join(&stored.files[k]);
++        let share = |bytes: u64| {
++            match stored.stored {
++                0 => 0,
++                whole => (u128::from(bytes) * u128::from(stored.size) / u128::from(whole)) as u64,
++            }
++        };
++        // A link keeps the bytes where they are, and takes no room of its
++        // own; where the two folders are not on one filesystem, as one
++        // going to a USB drive is not, the file is written afresh, as it
++        // is, compressed or not.
++        match fs::hard_link(&from, &to) {
++            Ok(()) => telling(self.done + share(stored.stored)),
++            Err(_) => {
++                let mut source = File::open(&from).with_context(|| format!("open {}", from.display()))?;
++                let mut file = skyward_files::make_file(&to, self.ownership)?;
++                let len = source.metadata().with_context(|| format!("look at {}", from.display()))?.len();
++                let mut buf = vec![0u8; 1 << 20];
++                let mut done = 0u64;
++                while done < len {
++                    let want = (len - done).min(buf.len() as u64) as usize;
++                    let n = source.read(&mut buf[..want]).with_context(|| format!("read {}", from.display()))?;
++                    ensure!(n > 0, "{} ended before {len} bytes", from.display());
++                    file.write_all(&buf[..n]).with_context(|| format!("write it as {}", to.display()))?;
++                    done += n as u64;
++                    telling(self.done + share(done));
++                }
++                file.sync_all().with_context(|| format!("keep {}", to.display()))?;
++            }
++        }
++        self.names.push(name);
++        self.taken += stored.stored;
++        self.done += share(stored.stored);
++        Ok(())
++    }
++
++    /// The part, once every one of `stored`'s files is taken: what its
++    /// files keep, which is what `stored` says.
++    pub fn finish(self, stored: &Stored) -> Result<Stored> {
++        ensure!(self.names.len() == stored.files.len(), "the part was not taken whole");
++        Ok(Stored { files: self.names, stored: self.taken, ..stored.clone() })
++    }
++}
++
++/// A part taken from another backup's files whole.
++pub fn reuse(folder: &Path, name: &str, source: &Path, stored: &Stored, ownership: Ownership, telling: &mut dyn FnMut(u64)) -> Result<Stored> {
++    let mut taking = Reuse::create(folder, name, source, ownership);
++    telling(0);
++    for k in 0..stored.files.len() {
++        taking.take(stored, k, telling)?;
++    }
++    taking.finish(stored)
++}
++
+ /// A part read back from its files, what it holds counted and digested as
+ /// it goes.
+ pub struct Reader {
+@@ -316,4 +400,38 @@
+         r.check(&stored).unwrap();
+         fs::remove_dir_all(&at).unwrap();
+     }
++
++    #[test]
++    fn a_part_taken_from_another_backup_keeps_its_files_and_reads_back_the_same() {
++        let at = scratch("reuse");
++        let (first, second) = (at.join("first"), at.join("second"));
++        for folder in [&first, &second] {
++            fs::create_dir_all(folder).unwrap();
++        }
++        let held = sample(2_500);
++        let mut w = Writer::cut_at(&first, "boot", true, Ownership::Kept, 1_000);
++        w.write_all(&held).unwrap();
++        let stored = w.finish().unwrap();
++        let mut told = 0;
++        let taken = reuse(&second, "boot", &first, &stored, Ownership::Kept, &mut |n| told = n).unwrap();
++        assert_eq!((taken.size, taken.stored, taken.compressed, &taken.sha256), (stored.size, stored.stored, stored.compressed, &stored.sha256));
++        assert_eq!(taken.files, ["boot.000"], "its files are named by where this backup keeps them");
++        // The bytes are the ones the other backup's file holds, taken as
++        // another name for it where both are on one filesystem.
++        let mut a = Reader::open(&first, &stored);
++        let mut b = Reader::open(&second, &taken);
++        let mut back = Vec::new();
++        b.read_to_end(&mut back).unwrap();
++        assert_eq!(back, held);
++        b.check(&taken).unwrap();
++        io::copy(&mut a, &mut io::sink()).unwrap();
++        assert_eq!(told, stored.size, "how far it came is told as its bytes");
++        // Taking away the one it took the file from leaves this one whole.
++        fs::remove_file(first.join("boot.000")).unwrap();
++        let mut b = Reader::open(&second, &taken);
++        let mut back = Vec::new();
++        b.read_to_end(&mut back).unwrap();
++        assert_eq!(back, held);
++        fs::remove_dir_all(&at).unwrap();
++    }
+ }
+--- a/crates/skyward-backup/src/lib.rs
++++ b/crates/skyward-backup/src/lib.rs
+@@ -67,6 +67,13 @@
+     /// partition encrypts with: one made afresh, as a factory reset makes
+     /// it, has another.
+     pub data_key: Option<String>,
++    /// The folder of the backup this one took parts of whole from, by its
++    /// name in the folder of backups; none for one that took its own
++    /// everything. A part taken that way keeps the files of that backup's,
++    /// which this one names as its own, so the backup cannot be deleted
++    /// while this one is kept.
++    #[serde(default, skip_serializing_if = "Option::is_none")]
++    pub base: Option<String>,
+     pub items: Vec<Item>,
+ }
+ 
+@@ -134,6 +141,7 @@
+             system: Some("OS3.0.305.0.WMACNXM".into()),
+             android: Some("16".into()),
+             data_key: Some("00112233445566778899aabbccddeeff".into()),
++            base: Some("20261201-090000".into()),
+             items: vec![
+                 Item { part: Part::Boot, name: "boot".into(), stored: stored("boot", 201_326_592) },
+                 Item { part: Part::Data, name: "data".into(), stored: stored("data", 9_000_000_000) },
+--- a/crates/skyward/src/backup.rs
++++ b/crates/skyward/src/backup.rs
+@@ -4,7 +4,7 @@
+ use anyhow::{ensure, Context, Result};
+ use skyward_backup::archive::{self, Others, Skipped};
+ use skyward_backup::store::{self, Reader, Stored, Writer};
+-use skyward_backup::{Item, Manifest, Part, FOLDER, FORMAT, FORMAT_WITHOUT_STORAGE};
++use skyward_backup::{Item, Manifest, Part, FOLDER, FORMAT, FORMAT_WITHOUT_STORAGE, MANIFEST};
+ use skyward_block::{mount, BY_NAME};
+ use skyward_crypto::data::SHARED_STORAGE;
+ use skyward_files::{Cancelled, Ownership};
+@@ -145,6 +145,11 @@
+     /// keeps in step, which a backup leaves out.
+     pub efs: Vec<String>,
+     pub skipped: Vec<String>,
++    /// The folder of an earlier backup, in the same place, whose parts are
++    /// taken again where what this one holds is the same as what that one
++    /// holds: the files are then the same files, taking no room of their
++    /// own. None for a backup that keeps everything of its own.
++    pub base: Option<PathBuf>,
+ }
+ 
+ pub struct RestoreTask {
+@@ -165,6 +170,17 @@
+ pub enum Task {
+     Backup(BackupTask),
+     Restore(RestoreTask),
++    /// Read a backup back and see that it is what it records, writing
++    /// nothing.
++    Verify(VerifyTask),
++}
++
++/// A backup to read back: its folder, and which of its parts to check; all
++/// of them when `parts` is none.
++pub struct VerifyTask {
++    pub folder: PathBuf,
++    /// The parts to check, by name; none for every part the backup holds.
++    pub parts: Option<Vec<String>>,
+ }
+ 
+ /// Why backing up or restoring does not start.
+@@ -219,6 +235,9 @@
+     /// that are gone, which only the system makes, with what the backup
+     /// held in them: those of users the phone has not got.
+     Restored { unmade: Vec<PathBuf> },
++    /// A backup read back from start to end, every part of it what it
++    /// records: the folder it is in, and the parts checked, by name.
++    Checked { folder: PathBuf, parts: Vec<String> },
+     /// Stopped as asked, with nothing of the backup left, or nothing of
+     /// the restore written.
+     Stopped,
+@@ -243,6 +262,7 @@
+             let ended = match task {
+                 Task::Backup(t) => backup(t, &tell, &stop).map(End::Saved),
+                 Task::Restore(t) => restore(t, &tell, &stop).map(|unmade| End::Restored { unmade }),
++                Task::Verify(t) => verify(t, &tell, &stop),
+             };
+             let end = match ended {
+                 Ok(end) => end,
+@@ -255,6 +275,7 @@
+             let said = match &end {
+                 End::Saved(folder) => format!("backup saved in {}", folder.display()),
+                 End::Restored { unmade } => format!("backup restored, all but {unmade:?}"),
++                End::Checked { folder, parts } => format!("backup checked, {} of {}: {}", parts.join(", "), folder.display(), parts.len()),
+                 End::Stopped => "backup stopped".into(),
+                 End::Refused(why) => format!("backup refused: {why}"),
+                 End::Failed(why) => format!("backup failed: {why}"),
+@@ -423,6 +444,15 @@
+         mount::remount_writable(at, true)?;
+     }
+     let folder = t.into.join(&t.stamp);
++    // The parts the earlier backup holds, by name, to take again where
++    // this one comes to hold what they do.
++    let base = t.base.clone().filter(|b| b != &folder && b.join(MANIFEST).exists());
++    let base_manifest = match &base {
++        Some(b) => Some(Manifest::read(b).with_context(|| format!("read {}", b.display()))?),
++        None => None,
++    };
++    let base_name = base.as_ref().and_then(|b| b.file_name()).map(|n| n.to_string_lossy().into_owned());
++    let mut reused = false;
+     let made = (|| -> Result<()> {
+         skyward_files::make_folders(&folder, t.ownership)?;
+         let mut items = Vec::new();
+@@ -457,7 +487,24 @@
+                         .context("back up internal storage's files")?;
+                 }
+             }
+-            items.push(Item { part: *part, name: name.clone(), stored: writer.finish()? });
++            let written = writer.finish()?;
++            // What this backup came to hold of a part the earlier backup
++            // holds the same of is kept as the files that one keeps, which
++            // then take no room of their own.
++            let kept = match (&base, &base_manifest) {
++                (Some(from), Some(manifest)) => match manifest.items.iter().find(|i| i.name == *name && i.stored == written) {
++                    Some(same) => match take_again(&folder, from, same, &written, &file, t.ownership) {
++                        Ok(taken) => {
++                            reused = true;
++                            taken
++                        }
++                        Err(_) => written,
++                    },
++                    None => written,
++                },
++                _ => written,
++            };
++            items.push(Item { part: *part, name: name.clone(), stored: kept });
+         }
+         if t.verify {
+             for (k, item) in items.iter().enumerate() {
+@@ -474,6 +521,7 @@
+             system: t.system.clone(),
+             android: t.android.clone(),
+             data_key,
++            base: base_name.as_deref().map(str::to_string).filter(|_| reused),
+             items,
+         };
+         manifest.write(&folder, t.ownership)?;
+@@ -498,6 +546,22 @@
+     Ok(folder)
+ }
+ 
++/// Keep a part this backup came to hold what the earlier one holds of as
++/// that one's files: what this one wrote is taken away, and each file of
++/// the part becomes another name of the one the earlier backup keeps, so
++/// that both take one room between them. Fails where the two are not on
++/// one filesystem, leaving nothing of this one's behind.
++fn take_again(folder: &Path, from: &Path, same: &Stored, written: &Stored, stem: &str, ownership: Ownership) -> Result<Stored> {
++    ensure!(same.files.len() == written.files.len(), "the parts are kept in files of another number");
++    for name in &written.files {
++        fs::remove_file(folder.join(name)).with_context(|| format!("take away {}", folder.join(name).display()))?;
++    }
++    let taken = store::reuse(folder, stem, from, same, ownership, &mut |_| {})?;
++    // The files are this part's names, and what it holds is what was
++    // written: the earlier backup's are the same bytes.
++    Ok(Stored { files: taken.files, ..written.clone() })
++}
++
+ /// Read a part back from its files whole and see that it is what was
+ /// stored.
+ fn check(folder: &Path, stored: &Stored, cancel: &AtomicBool, telling: &mut Telling) -> Result<()> {
+@@ -529,6 +593,28 @@
+     }
+ }
+ 
++/// Read every part of a backup back from its files and see that it is what
++/// the manifest records of it, writing nothing anywhere. A backup that did
++/// not finish has no manifest to read, and is what reading it fails on.
++fn verify(t: VerifyTask, tell: &dyn Fn(Event), cancel: &AtomicBool) -> Result<End> {
++    let manifest = Manifest::read(&t.folder)?;
++    let chosen: Vec<&Item> = match &t.parts {
++        Some(names) => manifest
++            .items
++            .iter()
++            .filter(|i| names.contains(&i.name))
++            .collect(),
++        None => manifest.items.iter().collect(),
++    };
++    ensure!(!chosen.is_empty(), "the backup holds no part of those chosen");
++    tell(Event::Plan(chosen.iter().map(|i| (i.name.clone(), i.stored.size)).collect()));
++    for (k, item) in chosen.iter().enumerate() {
++        let mut telling = Telling::new(tell, k, item.stored.size, true);
++        check(&t.folder, &item.stored, cancel, &mut telling).with_context(|| format!("check {}", item.name))?;
++    }
++    Ok(End::Checked { folder: t.folder.clone(), parts: chosen.iter().map(|i| i.name.clone()).collect() })
++}
++
+ fn restore(t: RestoreTask, tell: &dyn Fn(Event), cancel: &AtomicBool) -> Result<Vec<PathBuf>> {
+     let manifest = Manifest::read(&t.folder)?;
+     if manifest.device != t.device {
+--- a/crates/skyward/src/ui.rs
++++ b/crates/skyward/src/ui.rs
+@@ -534,6 +534,7 @@
+             BackupEnd::Saved(folder.file_name().expect("a backup's folder has a name").to_string_lossy().into_owned())
+         }
+         backup::End::Restored { unmade } => BackupEnd::Restored { unmade: unmade.iter().map(|p| p.display().to_string()).collect() },
++        backup::End::Checked { parts, .. } => BackupEnd::Checked { parts },
+         backup::End::Stopped => BackupEnd::Stopped,
+         backup::End::Refused(refusal) => BackupEnd::Refused(match refusal {
+             backup::Refusal::Room { needed, free } => BackupRefusal::Room { needed, free },
+@@ -2684,9 +2685,10 @@
+             // Partitions that cannot be read are the page's to say.
+             Effect::ReadFilesystems => self.app.set_filesystems(read_filesystems().map_err(|e| format!("{e:#}"))),
+             Effect::Filesystem { name, action } => self.filesystem(&name, action, now)?,
+-            Effect::Backup { parts, place, compress, verify } => self.back_up(parts, place, compress, verify, now)?,
++            Effect::Backup { parts, place, compress, verify, reuse } => self.back_up(parts, place, compress, verify, reuse, now)?,
+             Effect::Restore { place, name, parts } => self.restore(place, &name, parts, now)?,
+             Effect::FindBackups { storage, usb } => find_backups(&mut self.app, storage, usb, now),
++            Effect::CheckBackup { place, name } => self.check_backup(place, &name)?,
+             Effect::DeleteBackup { place, name } => {
+                 let deleted = delete_backup(place, &backups_in(place).join(&name)).map_err(|e| format!("{e:#}"));
+                 return Ok(self.app.backup_deleted(deleted, now));
+@@ -2990,7 +2992,7 @@
+ 
+     /// Back the parts chosen up into `place`. An install still stopping may
+     /// yet write; a backup waits for it.
+-    fn back_up(&mut self, parts: [bool; 5], place: Place, compress: bool, verify: bool, now: u64) -> Result<()> {
++    fn back_up(&mut self, parts: [bool; 5], place: Place, compress: bool, verify: bool, reuse: bool, now: u64) -> Result<()> {
+         ensure!(self.backuper.is_none(), "a backup or restore is under way already");
+         if self.installer.is_some() {
+             self.app.report(self.app.state.lang.pick(INSTALL_UNFINISHED), now);
+@@ -3006,6 +3008,15 @@
+             }
+         };
+         let made = unix_now()?;
++        // The newest backup there that can be read, to take again what this
++        // one comes to hold the same of, when that is asked for.
++        let base = match reuse {
++            false => None,
++            true => match self.app.state.backups.iter().find(|e| e.place == place && e.held.is_ok()) {
++                Some(entry) => Some(into.join(&entry.name)),
++                None => None,
++            },
++        };
+         let task = backup::BackupTask {
+             parts,
+             stamp: skyward_ui::fmt::stamp(made, self.app.state.zone()),
+@@ -3020,9 +3031,21 @@
+             android: self.info.android.clone(),
+             efs: self.cfg.backup.efs.clone(),
+             skipped: self.cfg.backup.data_skipped.clone(),
++            base,
+         };
+         self.backuper = Some(backup::Worker::start(backup::Task::Backup(task))?);
+-        self.app.backup_started(false, place, verify);
++        self.app.backup_started(skyward_ui::app::Doing::BackUp, place, verify);
++        Ok(())
++    }
++
++    /// Read the backup `name` in `place` back and see that it is what it
++    /// records, writing nothing.
++    fn check_backup(&mut self, place: Place, name: &str, _now: u64) -> Result<()> {
++        ensure!(self.backuper.is_none(), "a backup or restore is under way already");
++        let folder = backups_in(place).join(name);
++        ensure!(folder.join(skyward_backup::MANIFEST).exists(), "there is no backup in {}", folder.display());
++        self.backuper = Some(backup::Worker::start(backup::Task::Verify(backup::VerifyTask { folder, parts: None }))?);
++        self.app.backup_started(skyward_ui::app::Doing::Check, place, true);
+         Ok(())
+     }
+ 
+@@ -3043,7 +3066,7 @@
+             detach: detach(self.programs.to_vec()),
+         };
+         self.backuper = Some(backup::Worker::start(backup::Task::Restore(task))?);
+-        self.app.backup_started(true, place, true);
++        self.app.backup_started(skyward_ui::app::Doing::Restore, place, true);
+         Ok(())
+     }
+ 
+--- a/crates/skyward-ui/src/app/backup.rs
++++ b/crates/skyward-ui/src/app/backup.rs
+@@ -44,10 +44,30 @@
+     pub slot: Option<Slot>,
+ }
+ 
++/// What the work on a backup does.
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum Doing {
++    /// Take a backup.
++    BackUp,
++    /// Put one back.
++    Restore,
++    /// Read one back and see that it is what it records, writing nothing.
++    Check,
++}
++
++impl Doing {
++    /// Whether it writes anything at the place it works on.
++    pub fn writing(self) -> bool {
++        !matches!(self, Doing::Check)
++    }
++}
++
+ /// Backing up or restoring, as its page shows it.
+ #[derive(Clone, Debug, PartialEq, Eq)]
+ pub struct BackupJob {
+-    /// Restoring a backup, rather than making one.
++    /// What it does: makes a backup, puts one back, or reads one back.
++    pub doing: Doing,
++    /// Restoring a backup, rather than making or checking one.
+     pub restore: bool,
+     /// Where the backup goes, or comes from.
+     pub place: Place,
+@@ -82,6 +102,9 @@
+     /// A backup restored, but for what it held in the folders of users gone
+     /// since, which only the system makes: where those were.
+     Restored { unmade: Vec<String> },
++    /// A backup read back whole, every part of it what it records: the
++    /// parts checked, by name.
++    Checked { parts: Vec<String> },
+     /// Stopped as asked: a backup stopped leaves nothing of itself, and a
+     /// restore stops only while nothing is written.
+     Stopped,
+@@ -128,8 +151,9 @@
+ 
+     /// Backing up, or restoring, has begun: its page shows how far it comes.
+     /// `checks` when each part is read back to check it.
+-    pub fn backup_started(&mut self, restore: bool, place: Place, checks: bool) {
+-        self.state.backup_job = Some(BackupJob { restore, place, checks, plan: Vec::new(), at: None, outcome: None, stopping: false });
++    pub fn backup_started(&mut self, doing: Doing, place: Place, checks: bool) {
++        let restore = doing == Doing::Restore;
++        self.state.backup_job = Some(BackupJob { doing, restore, place, checks, plan: Vec::new(), at: None, outcome: None, stopping: false });
+         self.open(Screen::BackupJob);
+     }
+ 
+@@ -197,7 +221,7 @@
+         assert_eq!(app.deadline(0), Some(TOAST_MS), "and says so");
+         // The owner's files open first; another user's still wait.
+         app.data_waiting(Some((10, Keys::Digits)));
+-        let first = Effect::Backup { parts: [true, true, false, false, true], place: Place::Storage, compress: false, verify: true };
++        let first = Effect::Backup { parts: [true, true, false, false, true], place: Place::Storage, compress: false, verify: true, reuse: true };
+         assert_eq!(swipe(&mut app, &f, &i, Confirm::Backup), vec![first]);
+         tap(&mut app, &f, &i, Action::BackupPart(MEDIA_PART));
+         assert!(swipe(&mut app, &f, &i, Confirm::Backup).is_empty(), "the users' own files are backed up only with every user's files open");
+@@ -213,7 +237,7 @@
+         assert!(swipe(&mut app, &f, &i, Confirm::Backup).is_empty(), "no drive is plugged in");
+         app.set_usb_drive(Some(UsbDrive::Shown));
+         tap(&mut app, &f, &i, Action::BackupPart(MEDIA_PART));
+-        let second = Effect::Backup { parts: [false, true, true, true, true], place: Place::UsbDrive, compress: true, verify: false };
++        let second = Effect::Backup { parts: [false, true, true, true, true], place: Place::UsbDrive, compress: true, verify: false, reuse: true };
+         assert_eq!(swipe(&mut app, &f, &i, Confirm::Backup), vec![second]);
+         for k in 1..5 {
+             tap(&mut app, &f, &i, Action::BackupPart(k));
+@@ -275,6 +299,29 @@
+     }
+ 
+     #[test]
++    fn a_backup_is_checked_where_it_is_without_writing_anything() {
++        let (f, i) = (fonts(), info());
++        let mut app = opened(Screen::Restore, &f, &i);
++        app.set_backups(vec![found(Place::Storage, 1_792_348_260, [true, true, false, false, true])]);
++        tap(&mut app, &f, &i, Action::OpenBackup(0));
++        let name = fmt::stamp(1_792_348_260, State::default().zone());
++        // Checking writes nothing, so it asks nothing first: one tap and it
++        // goes.
++        assert_eq!(tap(&mut app, &f, &i, Action::CheckBackup), vec![Effect::CheckBackup { place: Place::Storage, name: name.clone() }]);
++        // The page it goes to says what it does, and offers no way to write.
++        app.backup_started(Doing::Check, Place::Storage, false);
++        assert_eq!(app.screen(), Screen::BackupJob);
++        app.backup_plan(vec![("boot".into(), 200), ("system".into(), 800)]);
++        let hits: Vec<Action> = app.frame(&f, &i).hits.iter().map(|h| h.action).collect();
++        assert!(!hits.contains(&Action::Confirm(Confirm::Restore)), "checking is no restore: {hits:?}");
++        assert!(!hits.iter().any(|a| matches!(a, Action::AskDelete)), "and deletes nothing");
++        // Told it is whole, it says so and goes nowhere else.
++        app.backup_ended(BackupEnd::Checked { parts: vec!["boot".into(), "system".into()] }, 0);
++        assert_eq!(app.screen(), Screen::BackupJob);
++        assert!(app.frame(&f, &i).hits.iter().all(|h| h.action != Action::Confirm(Confirm::Restore)));
++    }
++
++    #[test]
+     fn a_data_backup_is_restored_only_with_every_users_files_open() {
+         let (f, i) = (fonts(), info());
+         let mut app = opened(Screen::Restore, &f, &i);
+@@ -359,7 +406,7 @@
+         let (f, i) = (fonts(), info());
+         let mut app = opened(Screen::Backup, &f, &i);
+         app.data_waiting(None);
+-        app.backup_started(false, Place::Storage, true);
++        app.backup_started(Doing::BackUp, Place::Storage, true);
+         assert_eq!(app.screen(), Screen::BackupJob);
+         app.key(Key::Back, 0);
+         assert_eq!(app.screen(), Screen::BackupJob, "the page stays while the backup goes on");
+@@ -379,7 +426,7 @@
+         let mut app = opened(Screen::Restore, &f, &i);
+         app.set_backups(vec![found(Place::Storage, 1_792_348_260, [true; 5])]);
+         tap(&mut app, &f, &i, Action::OpenBackup(0));
+-        app.backup_started(true, Place::Storage, true);
++        app.backup_started(Doing::Restore, Place::Storage, true);
+         app.backup_plan(vec![("boot".into(), 200), ("data".into(), 800)]);
+         app.backup_at(BackupAt { item: 0, done: 100, of: 200, checking: true });
+         let stops = |app: &mut App| app.frame(&f, &i).hits.iter().any(|h| h.action == Action::StopBackup);
+--- a/crates/skyward-ui/src/app/mod.rs
++++ b/crates/skyward-ui/src/app/mod.rs
+@@ -348,6 +348,9 @@
+     /// Ask to delete the entry the file page shows, or the backup the
+     /// restore page shows; a swipe then confirms.
+     AskDelete,
++    /// Read the backup the restore page shows back, and say whether it is
++    /// whole.
++    CheckBackup,
+     /// How to go on when a name is taken where an entry goes.
+     Resolve(ClashChoice),
+     /// Stop giving the data partition's files their labels.
+@@ -567,7 +570,7 @@
+     /// a folder of their own in `place`, telling how it goes with
+     /// [`App::backup_started`], [`App::backup_plan`], [`App::backup_at`]
+     /// and [`App::backup_ended`].
+-    Backup { parts: [bool; 5], place: Place, compress: bool, verify: bool },
++    Backup { parts: [bool; 5], place: Place, compress: bool, verify: bool, reuse: bool },
+     /// Restore the parts ticked of the backup in the folder `name` of
+     /// `place`, telling how it goes as a backup does.
+     Restore { place: Place, name: String, parts: [bool; 5] },
+@@ -577,6 +580,10 @@
+     /// Delete the backup in the folder `name` of `place`, telling how it
+     /// went with [`App::backup_deleted`].
+     DeleteBackup { place: Place, name: String },
++    /// Read the backup in the folder `name` of `place` back and see that it
++    /// is what it records, writing nothing: told how it went as a backup
++    /// is.
++    CheckBackup { place: Place, name: String },
+     /// Stop the backup under way, or the check before a restore.
+     StopBackup,
+     /// Read where the update stands, telling it with [`App::set_update`].
+--- a/crates/skyward-ui/src/app/act.rs
++++ b/crates/skyward-ui/src/app/act.rs
+@@ -75,6 +75,7 @@
+                     Switch::FileTransfer => &mut self.state.file_transfer,
+                     Switch::Compress => &mut self.state.compress,
+                     Switch::Verify => &mut self.state.verify,
++                    Switch::Reuse => &mut self.state.reuse,
+                     Switch::Signature => &mut self.state.check_signature,
+                     Switch::KeepRecovery => &mut self.state.keep_recovery,
+                     Switch::ShowPassword => &mut self.state.show_password,
+@@ -211,6 +212,12 @@
+                 self.state.confirm = 0.0;
+                 self.refresh();
+             }
++            // Reading a backup back writes nothing, so it asks nothing
++            // first: it is the restore page's, and takes it where it goes.
++            Action::CheckBackup => {
++                let (entry, _) = self.state.restore.as_ref().expect("the restore page shows a backup");
++                return vec![Effect::CheckBackup { place: entry.place, name: entry.name.clone() }];
++            }
+             Action::Resolve(choice) => {
+                 let (clip, into, _) = self.state.clash.take().expect("a choice answers a clash");
+                 self.leave(true);
+@@ -754,7 +761,7 @@
+                         (Place::UsbDrive, _) => USB_DRIVE_WANTED,
+                     })
+                 };
+-                let backup = Effect::Backup { parts: s.backup, place: s.backup_to, compress: s.compress, verify: s.verify };
++                let backup = Effect::Backup { parts: s.backup, place: s.backup_to, compress: s.compress, verify: s.verify, reuse: s.reuse };
+                 match refused {
+                     Some(why) => self.say(l.pick(why), now),
+                     None => fx.push(backup),
+--- a/crates/skyward-ui/src/app/state.rs
++++ b/crates/skyward-ui/src/app/state.rs
+@@ -77,6 +77,9 @@
+     pub backup_to: Place,
+     pub compress: bool,
+     pub verify: bool,
++    /// Take again the parts an earlier backup in the same place holds the
++    /// same of, so that the two take one room between them.
++    pub reuse: bool,
+     /// The backups found, newest first, those that cannot be read last.
+     pub backups: Vec<BackupEntry>,
+     /// The backup the restore page shows, as it was found, and which of its
+@@ -234,6 +237,7 @@
+             backup_to: Place::Storage,
+             compress: false,
+             verify: true,
++            reuse: true,
+             backups: Vec::new(),
+             restore: None,
+             backup_job: None,
+--- a/crates/skyward-ui/src/app/prefs.rs
++++ b/crates/skyward-ui/src/app/prefs.rs
+@@ -22,6 +22,8 @@
+     Compress,
+     /// Read a backup back once it is written.
+     Verify,
++    /// Take again the parts an earlier backup holds the same of.
++    Reuse,
+     /// Run a zip's install script only if the zip was signed with one of
+     /// the phone's update keys.
+     Signature,
+--- a/crates/skyward-ui/src/pages.rs
++++ b/crates/skyward-ui/src/pages.rs
+@@ -1,5 +1,5 @@
+ use crate::app::{
+-    Action, BackupAt, BackupEnd, BackupJob, Check, ClashChoice, Confirm, Damage, Data, Dock, DownloadEnd, EraseStop, Field, FileKind,
++    Action, BackupAt, BackupEnd, BackupJob, Check, ClashChoice, Confirm, Damage, Data, Doing, Dock, DownloadEnd, EraseStop, Field, FileKind,
+     FileOp, FileTask, Fold, Folder, Frame, FsAction, FsChoice, FsRow, Have, HeroArt, Hit, Install, JobEnd, Keys, Pick, Place, Region, Rows,
+     Screen, SkywardCheck, SkywardEnd, SkywardJob, SkywardStage, Slider, Source, State, Switch, SystemsWork, Target, UsbDrive, UsbLink, Wipe,
+     ADDABLE, BACKUP_PARTS, DATA_PART, DATA_PARTITION, DOWNLOADS, FASTBOOT_CHOICES, MEDIA_PART, SCREEN_OFF, TARGETS, TIME_ZONES, UTC, WIPES, installs, listed, root_changes, starting,
+@@ -1601,8 +1601,12 @@
+     let options = widgets::list(&mut c, t, f, y, &[
+         Row::new(l.pick(texts::backup::COMPRESS)).subtitle(l.pick(texts::backup::COMPRESS_NOTE)).trail(Trail::Switch(s.compress)),
+         Row::new(l.pick(texts::backup::VERIFY)).subtitle(l.pick(texts::backup::VERIFY_NOTE)).trail(Trail::Switch(s.verify)),
++        Row::new(l.pick(texts::backup::REUSE)).subtitle(l.pick(texts::backup::REUSE_NOTE)).trail(Trail::Switch(s.reuse)),
+     ]);
+-    out.extend(hits(&options.rows, &[Action::Toggle(Switch::Compress), Action::Toggle(Switch::Verify)]));
++    out.extend(hits(
++        &options.rows,
++        &[Action::Toggle(Switch::Compress), Action::Toggle(Switch::Verify), Action::Toggle(Switch::Reuse)],
++    ));
+     let y = widgets::footnote(&mut c, t, f, options.bottom, l.pick(texts::backup::NOTE));
+     let (label, danger) = confirm_label(Confirm::Backup, cx.state);
+     let track = widgets::confirm(&mut c, t, f, y + t.m.dp(24.0), label, danger, s.confirm);
+@@ -1697,6 +1701,17 @@
+             }
+         }
+     };
++    // Reading a backup back writes nothing, so it is offered for any one
++    // that can be read, before the ways of changing it.
++    let readable = s.restore.as_ref().is_some_and(|(e, _)| e.held.is_ok());
++    let mut y = y;
++    if readable {
++        let check = widgets::list(&mut c, t, f, y + t.m.dp(28.0), &[
++            Row::new(l.pick(texts::restore::CHECK)).subtitle(l.pick(texts::restore::CHECK_NOTE)).trail(Trail::None),
++        ]);
++        out.extend(hits(&check.rows, &[Action::CheckBackup]));
++        y = check.bottom;
++    }
+     let delete = widgets::list(&mut c, t, f, y + t.m.dp(28.0), &[Row::new(l.pick(texts::restore::DELETE)).tint(t.pal.danger).trail(Trail::None)]);
+     out.extend(hits(&delete.rows, &[Action::AskDelete]));
+     let mut bottom = delete.bottom;
+@@ -1748,7 +1763,8 @@
+         if restore { Pass::Restore } else { Pass::BackUp }
+     }
+ 
+-    /// The pass a job is on at `a`.
++    /// The pass a job is on at `a`: checking a backup, reading it back
++    /// alone, or else the one that writes.
+     fn at(job: &BackupJob, a: &BackupAt) -> Pass {
+         if a.checking { Pass::Verify } else { Pass::writing(job.restore) }
+     }
+@@ -1851,6 +1867,7 @@
+                     let pass = Pass::at(job, &a);
+                     (pass.doing_part(l, &job.plan[a.item].0), pass.done_of(l, &fmt::bytes(passed), &total), over)
+                 }
++                None if job.doing == Doing::Check => (l.pick(said::CHECKING_BACKUP).to_string(), l.pick(said::READING).to_string(), 0.0),
+                 None if job.restore => (l.pick(said::READING).to_string(), l.pick(said::CHECKING).to_string(), 0.0),
+                 None => (l.pick(texts::installing::GETTING_READY).to_string(), l.pick(said::SIZING).to_string(), 0.0),
+             };
+@@ -1868,6 +1885,9 @@
+                     (l.pick(said::BACKUP_COMPLETE), GREEN, saved)
+                 }
+                 BackupEnd::Restored { .. } => (l.pick(said::RESTORE_COMPLETE), GREEN, l.pick(said::USES_RESTORED).to_string()),
++                BackupEnd::Checked { parts } => {
++                    (l.pick(said::CHECK_COMPLETE), GREEN, said::check_found_sound(l, parts.len()))
++                }
+                 BackupEnd::Stopped => (l.pick(texts::common::STOPPED), SLATE, gone.to_string()),
+                 BackupEnd::Refused(r) => {
+                     let title = l.pick(if job.restore { said::CANT_RESTORE } else { said::CANT_BACK_UP });
+@@ -3610,7 +3630,7 @@
+ 
+     fn job(restore: bool, checks: bool) -> BackupJob {
+         let plan = vec![("boot".into(), 200), ("system".into(), 800)];
+-        BackupJob { restore, place: Place::Storage, checks, plan, at: None, outcome: None, stopping: false }
++        BackupJob { doing: if restore { Doing::Restore } else { Doing::BackUp }, restore, place: Place::Storage, checks, plan, at: None, outcome: None, stopping: false }
+     }
+ 
+     fn at(item: usize, done: u64, of: u64, checking: bool) -> BackupAt {
+--- a/crates/skyward-ui/src/settings.rs
++++ b/crates/skyward-ui/src/settings.rs
+@@ -82,6 +82,8 @@
+     pub to: String,
+     pub compress: bool,
+     pub verify: bool,
++    /// Take again what an earlier backup holds the same of.
++    pub reuse: bool,
+ }
+ 
+ /// Which logs are exported, and where.
+@@ -144,6 +146,7 @@
+                 .to_string(),
+                 compress: state.compress,
+                 verify: state.verify,
++                reuse: state.reuse,
+             },
+             logs: Logs { kinds: names(&state.logs, &LOGS), to: LOG_PLACES[state.logs_to].to_string() },
+         }
+@@ -206,6 +209,7 @@
+         }
+         state.compress = self.backup.compress;
+         state.verify = self.backup.verify;
++        state.reuse = self.backup.reuse;
+         state.logs = picked(&self.logs.kinds, &LOGS);
+         if let Some(at) = LOG_PLACES.iter().position(|place| *place == self.logs.to) {
+             state.logs_to = at;
+@@ -334,6 +338,7 @@
+             backup_to: Place::UsbDrive,
+             compress: true,
+             verify: false,
++            reuse: true,
+             logs: [false, true],
+             logs_to: 1,
+             ..State::default()
+--- a/crates/skyward-preview/src/main.rs
++++ b/crates/skyward-preview/src/main.rs
+@@ -11,7 +11,7 @@
+ use skyward_systems::{Named, Other, Overview, Who};
+ use skyward_ui::app::{
+     Action, Adding, App, Asked, BackupAt, BackupEnd, BackupEntry, BackupJob, BackupRefusal, Choice, Clip, Damage, Data, DownloadEnd,
+-    DownloadJob, EraseStop, Field, FileKind, FileOp, FileRow, FileTask, FsAction, FsRow, Have, Held, Install, ItemEnd, JobEnd, Key, Keys,
++    DownloadJob, Doing, EraseStop, Field, FileKind, FileOp, FileRow, FileTask, FsAction, FsRow, Have, Held, Install, ItemEnd, JobEnd, Key, Keys,
+     MountFailure, MountRow, Part, PartKind, PartStop, Pick, Place, Region, Screen, SkywardEnd, SkywardJob, SkywardStage, Source, State,
+     SystemChoice, SystemsWork, TermEnd, Touch, UsbDrive, UsbLink, SCREEN_OFF, listed,
+ };
+@@ -400,7 +400,7 @@
+         .to_vec()
+     };
+     let job = |restore, plan: Vec<(String, u64)>, at, outcome| {
+-        Some(BackupJob { restore, place: Place::Storage, checks: true, plan, at, outcome, stopping: false })
++        Some(BackupJob { doing: if restore { Doing::Restore } else { Doing::BackUp }, restore, place: Place::Storage, checks: true, plan, at, outcome, stopping: false })
+     };
+     let reset_asked = || Asked { reason: Some("factroy_reset(1217)".into()), ..Asked::default() };
+     let in_download = |app: &mut App, name: &str| {
+@@ -1577,7 +1577,7 @@
+         fold.draw(&mut c, &t, &widgets::search_words(&t, f, fold.bar, fold.hint), 0.0);
+     }
+     if let Some(rows) = &frame.rows {
+-        let cx = Ctx { t: &t, f, info, state: &state, term: None, band: None };
++        let cx = Ctx { t: &t, f, info, state: &state, term: None, band: None, wallpaper: None };
+         for k in 0..rows.count() {
+             let mut row = Canvas::new(c.w, (rows.edges[k + 1] - rows.edges[k]) as u32);
+             pages::row(screen, &cx, k, &mut row);
+@@ -1798,7 +1798,7 @@
+     let open_sidebar = |app: &mut App, target: Screen, dark: bool, now: &mut u64| -> Result<Canvas> {
+         let mut canvas = Canvas::new(tw, th);
+         let side_t = if dark { Theme::dark(sidebar_w, th, ppd) } else { Theme::light(sidebar_w, th, ppd) };
+-        let cx = Ctx { t: &side_t, f: fonts, info: &info, state: &app.state, term: None, band: None };
++        let cx = Ctx { t: &side_t, f: fonts, info: &info, state: &app.state, term: None, band: None, wallpaper: None };
+         let side_frame = pages::render(Screen::Home, &cx);
+         let hit = side_frame
+             .hits
+--- a/crates/skyward-programs/src/description.rs
++++ b/crates/skyward-programs/src/description.rs
+@@ -216,14 +216,14 @@
+         ]
+         .map(str::to_string)
+         .to_vec();
+-        let text = offering(&names).unwrap();
++        let text = offering(&names, &[]).unwrap();
+         assert!(text.starts_with("<manifest version=\"1.0\" type=\"framework\">\n"), "as what the running system offers");
+         let read: Vec<Described> = read(&text).unwrap();
+         assert_eq!(read.iter().map(Described::name).collect::<Vec<_>>(), names[..3]);
+-        assert!(read.iter().all(|d| d.kind == Kind::Aidl && d.version.is_none()));
+-        assert_eq!(offering(&[]).unwrap(), "<manifest version=\"1.0\" type=\"framework\">\n</manifest>\n");
++        assert!(read.iter().all(|d| d.kind == Kind::Aidl && d.version.as_deref() == Some("1")), "a version is given where none is known");
++        assert_eq!(offering(&[], &[]).unwrap(), "<manifest version=\"1.0\" type=\"framework\">\n</manifest>\n");
+         for name in ["android.hardware.gatekeeper@1.0::IGatekeeper/default", "IWeaver/default", "android.hardware.weaver.IWeaver", "a.<b>.IA/default", "a.IA/"] {
+-            assert!(offering(&[name.to_string()]).is_err(), "{name} names no service of the newer kind");
++            assert!(offering(&[name.to_string()], &[]).is_err(), "{name} names no service of the newer kind");
+         }
+     }
+ 
+--- a/crates/skyward-programs/tests/phones.rs
++++ b/crates/skyward-programs/tests/phones.rs
+@@ -146,7 +146,7 @@
+             let read = phone(codename, &properties);
+             let steps = secure::steps(&read).unwrap_or_else(|e| panic!("{codename}, as the build {build:?} of its hardware: {e:#}"));
+             let told_of = read.told_of();
+-            let written = skyward_programs::description::offering(&told_of).unwrap_or_else(|e| panic!("{codename}, as the build {build:?} of its hardware: {e:#}"));
++            let written = skyward_programs::description::offering(&told_of, &[]).unwrap_or_else(|e| panic!("{codename}, as the build {build:?} of its hardware: {e:#}"));
+             let read_back: Vec<String> = skyward_programs::description::read(&written).unwrap().iter().map(|described| described.name()).collect();
+             assert_eq!(read_back, told_of, "{codename}, as the build {build:?} of its hardware: what the directory is told of is all the phone describes");
+             for started in secure::programs(&steps) {
+--- a/crates/skyward-ui/src/app/scroll.rs
++++ b/crates/skyward-ui/src/app/scroll.rs
+@@ -457,7 +457,7 @@
+     fn a_page_drawn_again_as_work_goes_on_keeps_its_scroll() {
+         let (f, i) = (fonts(), info());
+         let mut app = App::new(Screen::Home, W, H, PPD);
+-        app.backup_started(false, Place::Storage, true);
++        app.backup_started(Doing::BackUp, Place::Storage, true);
+         app.backup_plan((0..20).map(|k| (format!("part{k}"), 1_000_000)).collect());
+         let at = |done| BackupAt { item: 0, done, of: 1_000_000, checking: false };
+         app.backup_at(at(0));
+--- a/crates/skyward-ui/locales/en.toml
++++ b/crates/skyward-ui/locales/en.toml
+@@ -1041,6 +1041,8 @@
+ connected = "Connected"
+ compress = "Compress"
+ compress_note = "Smaller, and slower to make"
++reuse = "Take parts again"
++reuse_note = "Parts that match an earlier backup are shared, taking no extra space"
+ verify = "Verify when done"
+ verify_note = "Checks the backup's files are whole"
+ note = "Backups go in the Skyward/backups folder, named by when they began."
+@@ -1062,6 +1064,8 @@
+ other_version = "This backup is from {was}, and this phone runs {now}. Restoring only one of the boot and system partitions may keep the phone from starting."
+ delete = "Delete backup"
+ ask_delete = "Delete this backup? It can't be brought back."
++check = "Verify"
++check_note = "Reads every part back and checks it is whole. Changes nothing."
+ 
+ # Backing up or restoring under way, and how it ended.
+ [backup.job]
+@@ -1106,6 +1110,11 @@
+ restore_keep_usb_drive = "Keep the USB drive in and don't power off until the restore is done."
+ nothing_until_verified = "Nothing is written until the backup is verified."
+ users_gone = "The users these folders belonged to no longer exist, so what they hold wasn't restored: {folders}"
++checking_backup = "Checking the backup"
++check_complete = "Backup is whole"
++check_found_sound = "Read {n} parts back and they are what the backup records."
++cant_check = "Can't check"
++check_keep_power = "Don't power off until the check is done."
+ 
+ # The partitions whose filesystems can be repaired or changed, and the
+ # page of one.
+--- a/crates/skyward-ui/locales/zh-Hans.toml
++++ b/crates/skyward-ui/locales/zh-Hans.toml
+@@ -914,6 +914,8 @@
+ connected = "已连接"
+ compress = "压缩"
+ compress_note = "备份更小，耗时更长"
++reuse = "复用上次备份"
++reuse_note = "与上一份备份相同的分片共用文件，不占额外空间"
+ verify = "完成后校验"
+ verify_note = "确认备份文件完整"
+ note = "备份将保存在 Skyward/backups 文件夹中，以开始备份的时间命名。"
+@@ -934,6 +936,8 @@
+ other_version = "该备份来自 {was}，本机当前为 {now}。仅恢复启动分区或系统分区中的一项，可能导致无法开机。"
+ delete = "删除备份"
+ ask_delete = "删除该备份？删除后无法恢复。"
++check = "校验"
++check_note = "把每个分片读回来检查是否完好，不改动任何东西。"
+ 
+ [backup.job]
+ backing_up = "正在备份"
+@@ -977,6 +981,11 @@
+ restore_keep_usb_drive = "恢复完成前，请不要拔出 U 盘或关机。"
+ nothing_until_verified = "校验备份完成前，不会写入任何内容。"
+ users_gone = "以下文件夹所属的用户已不存在，其中的内容未恢复：{folders}"
++checking_backup = "正在校验备份"
++check_complete = "备份完好"
++check_found_sound = "读回 {n} 个分片，都与备份记录一致。"
++cant_check = "无法校验"
++check_keep_power = "校验完成前不要关机。"
+ 
+ [filesystems]
+ reading = "正在读取分区"
+--- a/crates/skyward-ui/locales/zh-Hant.toml
++++ b/crates/skyward-ui/locales/zh-Hant.toml
+@@ -914,6 +914,8 @@
+ connected = "已連接"
+ compress = "壓縮"
+ compress_note = "備份更小，耗時更長"
++reuse = "沿用上次備份"
++reuse_note = "與上一份備份相同的分片共用檔案，不佔額外空間"
+ verify = "完成後驗證"
+ verify_note = "確認備份檔案完整"
+ note = "備份將儲存在 Skyward/backups 資料夾中，以開始備份的時間命名。"
+@@ -934,6 +936,8 @@
+ other_version = "這份備份來自 {was}，本機目前為 {now}。僅還原啟動分割區或系統分割區中的一項，可能導致無法開機。"
+ delete = "刪除備份"
+ ask_delete = "刪除這份備份？刪除後無法復原。"
++check = "校驗"
++check_note = "把每個分片讀回來檢查是否完好，不改動任何東西。"
+ 
+ [backup.job]
+ backing_up = "正在備份"
+@@ -977,6 +981,11 @@
+ restore_keep_usb_drive = "還原完成前，請不要拔出 USB 隨身碟或關機。"
+ nothing_until_verified = "驗證備份完成前，不會寫入任何內容。"
+ users_gone = "以下資料夾所屬的使用者已不存在，其中的內容未還原：{folders}"
++checking_backup = "正在校驗備份"
++check_complete = "備份完好"
++check_found_sound = "讀回 {n} 個分片，都與備份記錄一致。"
++cant_check = "無法校驗"
++check_keep_power = "校驗完成前不要關機。"
+ 
+ [filesystems]
+ reading = "正在讀取分割區"
+--- a/crates/skyward-ui/locales/tr.toml
++++ b/crates/skyward-ui/locales/tr.toml
+@@ -920,6 +920,8 @@
+ connected = "Bağlı"
+ compress = "Sıkıştır"
+ compress_note = "Daha küçük olur, daha uzun sürer"
++reuse = "Parçaları yeniden kullan"
++reuse_note = "Önceki bir yedekle aynı olan parçalar paylaşılır, yer kaplamaz"
+ verify = "Bitince doğrula"
+ verify_note = "Yedek dosyalarının eksiksiz olduğunu denetler"
+ note = "Yedekler, başladıkları zamana göre adlandırılarak Skyward/backups klasörüne kaydedilir."
+@@ -940,6 +942,8 @@
+ other_version = "Bu yedek {was} sürümünden alınmış, bu telefonda ise {now} çalışıyor. Önyükleme ve sistem bölümlerinden yalnızca birini geri yüklemek telefonun açılmasını engelleyebilir."
+ delete = "Yedeği sil"
+ ask_delete = "Bu yedek silinsin mi? Geri getirilemez."
++check = "Doğrula"
++check_note = "Her parçayı geri okuyup sağlam olduğunu denetler. Hiçbir şeyi değiştirmez."
+ 
+ [backup.job]
+ backing_up = "Yedekleniyor"
+@@ -983,6 +987,11 @@
+ restore_keep_usb_drive = "Geri yükleme bitene kadar USB belleği çıkarmayın ve telefonu kapatmayın."
+ nothing_until_verified = "Yedek doğrulanana kadar hiçbir şey yazılmaz."
+ users_gone = "Bu klasörlerin ait olduğu kullanıcılar artık yok; bu nedenle içerikleri geri yüklenmedi: {folders}"
++checking_backup = "Yedek doğrulanıyor"
++check_complete = "Yedek sağlam"
++check_found_sound = "{n} parça geri okundu ve yedeğin kaydettiği gibi."
++cant_check = "Doğrulanamıyor"
++check_keep_power = "Doğrulama bitene kadar kapatmayın."
+ 
+ [filesystems]
+ reading = "Bölümler okunuyor"
+--- a/crates/skyward-ui/locales/ru.toml
++++ b/crates/skyward-ui/locales/ru.toml
+@@ -932,6 +932,8 @@
+ connected = "Подключён"
+ compress = "Сжатие"
+ compress_note = "Меньше размер, дольше создание"
++reuse = "Брать части заново"
++reuse_note = "Части, совпадающие с прошлой копией, общие и не занимают места"
+ verify = "Проверка по завершении"
+ verify_note = "Проверяет целостность файлов резервной копии"
+ note = "Резервные копии сохраняются в папке Skyward/backups и называются по времени начала."
+@@ -952,6 +954,8 @@
+ other_version = "Эта резервная копия сделана в системе {was}, а сейчас на телефоне {now}. Если восстановить только загрузочные или только системные разделы, телефон может не запуститься."
+ delete = "Удалить копию"
+ ask_delete = "Удалить эту резервную копию? Восстановить её будет нельзя."
++check = "Проверить"
++check_note = "Читает каждую часть заново и проверяет её целостность. Ничего не меняет."
+ 
+ [backup.job]
+ backing_up = "Создание копии"
+@@ -995,6 +999,11 @@
+ restore_keep_usb_drive = "Не извлекайте USB-накопитель и не выключайте телефон до завершения восстановления."
+ nothing_until_verified = "Пока резервная копия не проверена, ничего не записывается."
+ users_gone = "Пользователей, которым принадлежали эти папки, больше нет, поэтому их содержимое не восстановлено: {folders}"
++checking_backup = "Проверка резервной копии"
++check_complete = "Копия цела"
++check_found_sound = "Прочитано частей: {n}; все совпадают с записью копии."
++cant_check = "Не удаётся проверить"
++check_keep_power = "Не выключайте телефон до конца проверки."
+ 
+ [filesystems]
+ reading = "Чтение разделов"
+--- a/crates/skyward-ui/locales/uk.toml
++++ b/crates/skyward-ui/locales/uk.toml
+@@ -932,6 +932,8 @@
+ connected = "Під’єднано"
+ compress = "Стискати"
+ compress_note = "Менший розмір, довше створюється"
++reuse = "Брати частини повторно"
++reuse_note = "Частини, що збігаються з попередньою копією, спільні й не займають місця"
+ verify = "Перевіряти наприкінці"
+ verify_note = "Перевіряє цілісність файлів резервної копії"
+ note = "Резервні копії зберігаються в папці Skyward/backups і називаються за часом початку копіювання."
+@@ -952,6 +954,8 @@
+ other_version = "Цю резервну копію створено в системі {was}, а на телефоні зараз {now}. Якщо відновити лише завантажувальні або лише системні розділи, телефон може не запуститися."
+ delete = "Видалити копію"
+ ask_delete = "Видалити цю резервну копію? Повернути її буде неможливо."
++check = "Перевірити"
++check_note = "Читає кожну частину заново й перевіряє її цілість. Нічого не змінює."
+ 
+ [backup.job]
+ backing_up = "Резервне копіювання"
+@@ -995,6 +999,11 @@
+ restore_keep_usb_drive = "Не виймайте USB-накопичувач і не вимикайте телефон до завершення відновлення."
+ nothing_until_verified = "Нічого не записується, доки резервну копію не перевірено."
+ users_gone = "Користувачів, яким належали ці папки, більше немає, тому їхній вміст не відновлено: {folders}"
++checking_backup = "Перевірка резервної копії"
++check_complete = "Копія ціла"
++check_found_sound = "Прочитано частин: {n}; усі збігаються із записом копії."
++cant_check = "Не вдається перевірити"
++check_keep_power = "Не вимикайте телефон до кінця перевірки."
+ 
+ [filesystems]
+ reading = "Читання розділів"
+--- a/crates/skyward-ui/locales/es.toml
++++ b/crates/skyward-ui/locales/es.toml
+@@ -926,6 +926,8 @@
+ connected = "Conectada"
+ compress = "Comprimir"
+ compress_note = "Ocupa menos y tarda más en crearse"
++reuse = "Reutilizar partes"
++reuse_note = "Las partes iguales a una copia anterior se comparten y no ocupan espacio"
+ verify = "Verificar al terminar"
+ verify_note = "Comprueba que los archivos de la copia estén íntegros"
+ note = "Las copias de seguridad se guardan en la carpeta Skyward/backups, con el nombre del momento en que empezaron."
+@@ -946,6 +948,8 @@
+ other_version = "Esta copia de seguridad es de {was}, y este teléfono usa {now}. Restaurar solo las particiones de arranque o solo las del sistema puede impedir que el teléfono arranque."
+ delete = "Eliminar copia"
+ ask_delete = "¿Eliminar esta copia de seguridad? No se podrá recuperar."
++check = "Verificar"
++check_note = "Vuelve a leer cada parte y comprueba que esté entera. No cambia nada."
+ 
+ [backup.job]
+ backing_up = "Creando copia"
+@@ -989,6 +993,11 @@
+ restore_keep_usb_drive = "No retires la unidad USB ni apagues el teléfono hasta que termine la restauración."
+ nothing_until_verified = "No se escribe nada hasta que la copia de seguridad esté verificada."
+ users_gone = "Los usuarios a los que pertenecían estas carpetas ya no existen, así que su contenido no se restauró: {folders}"
++checking_backup = "Verificando la copia"
++check_complete = "La copia está entera"
++check_found_sound = "Se releyeron {n} partes y son lo que la copia registra."
++cant_check = "No se puede verificar"
++check_keep_power = "No apagues hasta que termine la verificación."
+ 
+ [filesystems]
+ reading = "Leyendo las particiones"
+--- a/crates/skyward-ui/locales/pt-BR.toml
++++ b/crates/skyward-ui/locales/pt-BR.toml
+@@ -926,6 +926,8 @@
+ connected = "Conectado"
+ compress = "Compactar"
+ compress_note = "Menor, e mais demorado de fazer"
++reuse = "Reaproveitar partes"
++reuse_note = "Partes iguais às de um backup anterior são compartilhadas e não ocupam espaço"
+ verify = "Verificar ao concluir"
+ verify_note = "Confere se os arquivos do backup estão íntegros"
+ note = "Os backups ficam na pasta Skyward/backups, com o nome do momento em que começaram."
+@@ -946,6 +948,8 @@
+ other_version = "Este backup é de {was}, e este telefone usa {now}. Restaurar só as partições de boot ou só as do sistema pode impedir o telefone de iniciar."
+ delete = "Excluir backup"
+ ask_delete = "Excluir este backup? Ele não poderá ser recuperado."
++check = "Verificar"
++check_note = "Lê cada parte de volta e confere se está inteira. Não muda nada."
+ 
+ [backup.job]
+ backing_up = "Fazendo backup"
+@@ -989,6 +993,11 @@
+ restore_keep_usb_drive = "Mantenha o drive USB conectado e não desligue até o fim da restauração."
+ nothing_until_verified = "Nada é gravado até o backup ser verificado."
+ users_gone = "Os usuários donos destas pastas não existem mais, então o conteúdo delas não foi restaurado: {folders}"
++checking_backup = "Verificando o backup"
++check_complete = "O backup está inteiro"
++check_found_sound = "{n} partes relidas e são o que o backup registra."
++cant_check = "Não é possível verificar"
++check_keep_power = "Não desligue até a verificação terminar."
+ 
+ [filesystems]
+ reading = "Lendo as partições"
+--- a/crates/skyward-ui/locales/id.toml
++++ b/crates/skyward-ui/locales/id.toml
+@@ -914,6 +914,8 @@
+ connected = "Terhubung"
+ compress = "Kompres"
+ compress_note = "Lebih kecil, tetapi lebih lama dibuat"
++reuse = "Pakai ulang bagian"
++reuse_note = "Bagian yang sama dengan cadangan sebelumnya dipakai bersama, tanpa ruang tambahan"
+ verify = "Verifikasi di akhir"
+ verify_note = "Memeriksa keutuhan file cadangan"
+ note = "Cadangan disimpan di folder Skyward/backups, dinamai menurut waktu mulainya."
+@@ -934,6 +936,8 @@
+ other_version = "Cadangan ini berasal dari {was}, sedangkan ponsel ini menjalankan {now}. Memulihkan hanya salah satu dari partisi boot dan partisi sistem dapat membuat ponsel tidak dapat booting."
+ delete = "Hapus cadangan"
+ ask_delete = "Hapus cadangan ini? Yang dihapus tidak dapat dikembalikan."
++check = "Verifikasi"
++check_note = "Membaca ulang setiap bagian dan memeriksa keutuhannya. Tidak mengubah apa pun."
+ 
+ [backup.job]
+ backing_up = "Mencadangkan"
+@@ -977,6 +981,11 @@
+ restore_keep_usb_drive = "Jangan cabut drive USB dan jangan matikan ponsel sampai pemulihan selesai."
+ nothing_until_verified = "Tidak ada yang ditulis sampai cadangan selesai diverifikasi."
+ users_gone = "Pengguna pemilik folder berikut sudah tidak ada, jadi isinya tidak dipulihkan: {folders}"
++checking_backup = "Memverifikasi cadangan"
++check_complete = "Cadangan utuh"
++check_found_sound = "{n} bagian dibaca ulang dan sesuai dengan catatan cadangan."
++cant_check = "Tidak bisa memverifikasi"
++check_keep_power = "Jangan matikan sampai verifikasi selesai."
+ 
+ [filesystems]
+ reading = "Membaca partisi"
+--- a/crates/skyward-ui/locales/vi.toml
++++ b/crates/skyward-ui/locales/vi.toml
+@@ -920,6 +920,8 @@
+ connected = "Đã kết nối"
+ compress = "Nén"
+ compress_note = "Nhỏ hơn nhưng tạo lâu hơn"
++reuse = "Dùng lại các phần"
++reuse_note = "Các phần giống bản sao lưu trước được dùng chung, không tốn thêm dung lượng"
+ verify = "Xác minh khi xong"
+ verify_note = "Kiểm tra các tệp của bản sao lưu còn nguyên vẹn"
+ note = "Bản sao lưu nằm trong thư mục Skyward/backups, đặt tên theo thời điểm bắt đầu."
+@@ -940,6 +942,8 @@
+ other_version = "Bản sao lưu này thuộc {was}, còn điện thoại này đang chạy {now}. Chỉ khôi phục một trong hai loại phân vùng khởi động và phân vùng hệ thống có thể khiến điện thoại không khởi động được."
+ delete = "Xóa bản sao lưu"
+ ask_delete = "Xóa bản sao lưu này? Không thể lấy lại sau khi xóa."
++check = "Xác minh"
++check_note = "Đọc lại từng phần và kiểm tra xem có nguyên vẹn không. Không thay đổi gì."
+ 
+ [backup.job]
+ backing_up = "Đang sao lưu"
+@@ -983,6 +987,11 @@
+ restore_keep_usb_drive = "Giữ nguyên ổ USB và đừng tắt nguồn cho đến khi khôi phục xong."
+ nothing_until_verified = "Không ghi gì cho đến khi bản sao lưu được xác minh."
+ users_gone = "Người dùng sở hữu các thư mục này không còn tồn tại nên nội dung trong đó không được khôi phục: {folders}"
++checking_backup = "Đang xác minh bản sao lưu"
++check_complete = "Bản sao lưu nguyên vẹn"
++check_found_sound = "Đã đọc lại {n} phần và đều đúng như bản sao lưu ghi."
++cant_check = "Không xác minh được"
++check_keep_power = "Đừng tắt máy cho đến khi xác minh xong."
+ 
+ [filesystems]
+ reading = "Đang đọc các phân vùng"
+--- a/crates/skyward-ui/locales/de.toml
++++ b/crates/skyward-ui/locales/de.toml
+@@ -920,6 +920,8 @@
+ connected = "Verbunden"
+ compress = "Komprimieren"
+ compress_note = "Kleiner, dauert aber länger"
++reuse = "Teile wiederverwenden"
++reuse_note = "Teile, die einer früheren Sicherung gleichen, werden geteilt und brauchen keinen Platz"
+ verify = "Nach Abschluss prüfen"
+ verify_note = "Prüft, ob die Dateien der Sicherung vollständig sind"
+ note = "Sicherungen kommen in den Ordner Skyward/backups und sind nach ihrem Startzeitpunkt benannt."
+@@ -940,6 +942,8 @@
+ other_version = "Diese Sicherung stammt von {was}, auf diesem Telefon läuft {now}. Wird nur eines von beiden wiederhergestellt, die Boot-Partitionen oder die Systempartitionen, startet das Telefon vielleicht nicht mehr."
+ delete = "Sicherung löschen"
+ ask_delete = "Diese Sicherung löschen? Das lässt sich nicht rückgängig machen."
++check = "Prüfen"
++check_note = "Liest jeden Teil erneut und prüft, ob er vollständig ist. Ändert nichts."
+ 
+ [backup.job]
+ backing_up = "Wird gesichert"
+@@ -983,6 +987,11 @@
+ restore_keep_usb_drive = "Lass den USB-Stick stecken und schalte das Telefon nicht aus, bis die Wiederherstellung abgeschlossen ist."
+ nothing_until_verified = "Es wird nichts geschrieben, bevor die Sicherung geprüft ist."
+ users_gone = "Die Nutzer, denen diese Ordner gehörten, gibt es nicht mehr, ihr Inhalt wurde deshalb nicht wiederhergestellt: {folders}"
++checking_backup = "Sicherung wird geprüft"
++check_complete = "Sicherung ist vollständig"
++check_found_sound = "{n} Teile erneut gelesen, und sie sind, was die Sicherung verzeichnet."
++cant_check = "Prüfen nicht möglich"
++check_keep_power = "Nicht ausschalten, bis die Prüfung fertig ist."
+ 
+ [filesystems]
+ reading = "Partitionen werden gelesen"
+--- a/crates/skyward-ui/locales/fr.toml
++++ b/crates/skyward-ui/locales/fr.toml
+@@ -926,6 +926,8 @@
+ connected = "Connectée"
+ compress = "Compresser"
+ compress_note = "Plus petite, mais plus longue à créer"
++reuse = "Réutiliser des parties"
++reuse_note = "Les parties identiques à une sauvegarde antérieure sont partagées, sans occuper d'espace"
+ verify = "Vérifier à la fin"
+ verify_note = "Contrôle l’intégrité des fichiers de la sauvegarde"
+ note = "Les sauvegardes vont dans le dossier Skyward/backups, nommées d’après le moment où elles ont commencé."
+@@ -946,6 +948,8 @@
+ other_version = "Cette sauvegarde provient de {was}, et ce téléphone exécute {now}. Ne restaurer que les partitions de démarrage ou que les partitions système peut empêcher le téléphone de démarrer."
+ delete = "Supprimer la sauvegarde"
+ ask_delete = "Supprimer cette sauvegarde\u00A0? Elle sera irrécupérable."
++check = "Vérifier"
++check_note = "Relit chaque partie et vérifie qu'elle est entière. Ne change rien."
+ 
+ [backup.job]
+ backing_up = "Sauvegarde en cours"
+@@ -989,6 +993,11 @@
+ restore_keep_usb_drive = "Laissez la clé USB branchée et n’éteignez pas le téléphone avant la fin de la restauration."
+ nothing_until_verified = "Rien n’est écrit tant que la sauvegarde n’est pas vérifiée."
+ users_gone = "Les utilisateurs auxquels appartenaient ces dossiers n’existent plus\u00A0; leur contenu n’a donc pas été restauré\u00A0: {folders}"
++checking_backup = "Vérification de la sauvegarde"
++check_complete = "La sauvegarde est entière"
++check_found_sound = "{n} parties relues, et elles sont ce que la sauvegarde enregistre."
++cant_check = "Vérification impossible"
++check_keep_power = "Ne pas éteindre avant la fin de la vérification."
+ 
+ [filesystems]
+ reading = "Lecture des partitions"
+--- a/crates/skyward-ui/locales/it.toml
++++ b/crates/skyward-ui/locales/it.toml
+@@ -926,6 +926,8 @@
+ connected = "Collegata"
+ compress = "Comprimi"
+ compress_note = "Più piccolo, ma più lento da creare"
++reuse = "Riusa le parti"
++reuse_note = "Le parti uguali a un backup precedente sono condivise e non occupano spazio"
+ verify = "Verifica al termine"
+ verify_note = "Controlla che i file del backup siano integri"
+ note = "I backup vanno nella cartella Skyward/backups e prendono il nome dal momento in cui sono iniziati."
+@@ -946,6 +948,8 @@
+ other_version = "Questo backup proviene da {was}, mentre questo telefono usa {now}. Ripristinare solo una tra le partizioni di avvio e quelle di sistema potrebbe impedire l'avvio del telefono."
+ delete = "Elimina backup"
+ ask_delete = "Eliminare questo backup? Non potrà essere recuperato."
++check = "Verifica"
++check_note = "Rilegge ogni parte e controlla che sia integra. Non cambia nulla."
+ 
+ [backup.job]
+ backing_up = "Backup in corso"
+@@ -989,6 +993,11 @@
+ restore_keep_usb_drive = "Non rimuovere l'unità USB e non spegnere il telefono fino al termine del ripristino."
+ nothing_until_verified = "Non viene scritto nulla finché il backup non è verificato."
+ users_gone = "Gli utenti a cui appartenevano queste cartelle non esistono più, quindi il loro contenuto non è stato ripristinato: {folders}"
++checking_backup = "Verifica del backup"
++check_complete = "Il backup è integro"
++check_found_sound = "Rilette {n} parti e sono ciò che il backup registra."
++cant_check = "Impossibile verificare"
++check_keep_power = "Non spegnere finché la verifica non è finita."
+ 
+ [filesystems]
+ reading = "Lettura delle partizioni"
+--- a/crates/skyward-ui/locales/pl.toml
++++ b/crates/skyward-ui/locales/pl.toml
+@@ -932,6 +932,8 @@
+ connected = "Podłączony"
+ compress = "Kompresuj"
+ compress_note = "Mniejsza, ale tworzy się dłużej"
++reuse = "Użyj części ponownie"
++reuse_note = "Części takie same jak w poprzedniej kopii są wspólne i nie zajmują miejsca"
+ verify = "Zweryfikuj po zakończeniu"
+ verify_note = "Sprawdza kompletność plików kopii"
+ note = "Kopie zapasowe trafiają do folderu Skyward/backups i są nazywane czasem rozpoczęcia."
+@@ -952,6 +954,8 @@
+ other_version = "Ta kopia zapasowa pochodzi z wersji {was}, a na tym telefonie działa {now}. Przywrócenie tylko partycji rozruchowych albo tylko systemowych może uniemożliwić uruchomienie telefonu."
+ delete = "Usuń kopię zapasową"
+ ask_delete = "Usunąć tę kopię zapasową? Nie da się jej odzyskać."
++check = "Sprawdź"
++check_note = "Odczytuje ponownie każdą część i sprawdza, czy jest cała. Niczego nie zmienia."
+ 
+ [backup.job]
+ backing_up = "Tworzenie kopii"
+@@ -995,6 +999,11 @@
+ restore_keep_usb_drive = "Nie odłączaj dysku USB i nie wyłączaj telefonu do końca przywracania."
+ nothing_until_verified = "Nic nie jest zapisywane, dopóki kopia zapasowa nie zostanie zweryfikowana."
+ users_gone = "Użytkownicy, do których należały te foldery, już nie istnieją, więc ich zawartości nie przywrócono: {folders}"
++checking_backup = "Sprawdzanie kopii"
++check_complete = "Kopia jest cała"
++check_found_sound = "Odczytano ponownie części: {n} i są tym, co zapisuje kopia."
++cant_check = "Nie można sprawdzić"
++check_keep_power = "Nie wyłączaj, dopóki sprawdzanie się nie skończy."
+ 
+ [filesystems]
+ reading = "Odczytywanie partycji"
+--- a/crates/skyward-ui/locales/ja.toml
++++ b/crates/skyward-ui/locales/ja.toml
+@@ -914,6 +914,8 @@
+ connected = "接続済み"
+ compress = "圧縮"
+ compress_note = "サイズは小さく、時間は長くなります"
++reuse = "パートを再利用"
++reuse_note = "以前のバックアップと同じパートは共有され、容量を取りません"
+ verify = "完了後に検証"
+ verify_note = "バックアップのファイルが完全か確認します"
+ note = "バックアップは Skyward/backups フォルダに、開始日時を名前にして保存されます。"
+@@ -934,6 +936,8 @@
+ other_version = "このバックアップは {was} のもので、このデバイスは現在 {now} です。ブートパーティションとシステムパーティションの一方だけを復元すると、デバイスが起動しなくなる可能性があります。"
+ delete = "バックアップを削除"
+ ask_delete = "このバックアップを削除しますか？元に戻せません。"
++check = "検証"
++check_note = "各パートを読み直して無傷か確かめます。何も変更しません。"
+ 
+ [backup.job]
+ backing_up = "バックアップ中"
+@@ -977,6 +981,11 @@
+ restore_keep_usb_drive = "復元が完了するまで、USB ドライブを抜いたり電源を切ったりしないでください。"
+ nothing_until_verified = "バックアップの検証が完了するまで、何も書き込まれません。"
+ users_gone = "次のフォルダの持ち主だったユーザーはすでに存在しないため、その内容は復元されませんでした：{folders}"
++checking_backup = "バックアップを検証中"
++check_complete = "バックアップは無傷です"
++check_found_sound = "{n} 個のパートを読み直し、バックアップの記録どおりでした。"
++cant_check = "検証できません"
++check_keep_power = "検証が終わるまで電源を切らないでください。"
+ 
+ [filesystems]
+ reading = "パーティションを読み取り中"

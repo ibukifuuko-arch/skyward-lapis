@@ -104,22 +104,58 @@ lay_rows() 的合成做了同色段批量处理（卡片整行同色），整屏
 
 **为什么不能提**：依赖 0005 的壁纸和 0006 的署名，是这套本机 UI 的一部分。
 
+## 0008-backup-verify-and-reuse.patch
+
+备份的两件事，都只在本机验过、也可以提给上游：
+
+**校验**。恢复页每个能读的备份下面多一项「校验」，把每个 part 读回来重算
+SHA-256，和 backup.toml 里记的比。不写任何东西，一个按钮就走，不等确认。
+以前只有恢复前会自动校验一次，平时想确认一份备份完不完整没有入口。
+
+**复用**。备份页多一个「复用上次备份」开关（默认开）。写入时每个 part 照常
+算摘要，如果和同位置上一份备份里同名的 part 摘要一模一样，就把刚写的文件删掉，
+改成对旧文件建硬链接——两份备份共用同一份数据，不占额外空间。
+
+实机查过：内部存储的备份目录在 /data（f2fs），硬链接可用；
+recovery 里写的路径是 /data/media/0/... 而不是 FUSE 的 /storage/emulated，
+所以同一挂载点，链接必定成功。U 盘如果是 FAT32/exFAT 不支持硬链接，
+会自动退回重新写一份，只是不省空间，不报错。
+
+判定只看 SHA-256，不看 mtime：时间戳可能被改，摘要不会骗人。
+
+**代价**：增量不省时间。每个 part 还是要完整读一遍才算得出摘要，
+省的是写和空间。对 data/media 这种几十 GB 的归档，空间收益明显。
+
+顺带修了 skyward-programs 里两个早就和 upstream/0005 不同步的测试
+（offering 的签名变了，测试没跟），不修的话 cargo test --workspace 跑不起来。
+
 ## 应用顺序
 
 upstream/0002 的内容已经包含在 local/0003 里（同一个 backlight 改动），
-**两个不能都打**，按下面的顺序：
+**两个不能都打**。另外 upstream/0008 与 local/0004 有依赖：两者的 locale 新增段
+挨在一起，0008 必须排在 0004 之后；local/0007 又依赖 0005 的壁纸入口。
+
+按下面的顺序，全部干净应用：
 
 ```bash
-git apply patches/upstream/0001-*.patch
-git apply patches/upstream/000[3-7]-*.patch   # 跳过 0002
-git apply patches/local/0001-*.patch
-git apply patches/local/0002-*.patch
-git apply patches/local/0003-*.patch
-git apply patches/local/0004-*.patch
-git apply patches/local/0005-*.patch
-git apply patches/local/0006-*.patch
-git apply patches/local/0007-*.patch
+U=patches/upstream; L=patches/local
+
+git apply $U/0001-*.patch
+git apply $U/000[3-7]-*.patch      # 跳过 0002
+git apply $L/0001-*.patch
+git apply $L/0002-*.patch
+git apply $L/0003-*.patch
+git apply $L/0004-*.patch          # 先把 [lock] 段加上
+git apply $L/0005-*.patch
+git apply $U/0008-*.patch          # 依赖上面的 0004
+git apply $L/0006-*.patch          # 依赖 0005 的壁纸
+git apply $L/0007-*.patch
+git apply $L/0008-*.patch          # 备份校验与复用，基于以上全部
 ```
 
-这个顺序已在干净的 v0.5.2 (f1a8297) 上验证：全部干净应用，cargo check -p
-skyward-ui -p skyward 通过，结果与出镜像用的源码树逐字节一致。
+这个顺序已在干净的 v0.5.2 (f1a8297) 上验证：全部干净应用，
+cargo test --workspace 47 组全过，结果与出镜像用的源码树一致。
+
+**注意**：`cargo test --workspace` 在本机跑得动（约 20 秒），内存不紧张；
+早前记的「skyward-ui 测试 5GB 会 OOM」只在并行跑多份 target 时成立，
+清掉多余的 target 目录后正常。
