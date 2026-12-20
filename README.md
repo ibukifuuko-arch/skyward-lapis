@@ -25,10 +25,10 @@ upstream's own style and language.
 （Android 17）的 vendor 分区不一样，混用会让 /data 解不开。选哪份只看手机现在
 跑的系统版本，两份功能完全相同，差异和处理办法见 [docs/versions.md](docs/versions.md)。
 
-| 系统 | 文件名 |
-|---|---|
-| HyperOS 3.0（Android 16） | skyward-v0.5.2-lapis-OS3.0.307.0.WPPCNXM.img |
-| HyperOS 4.0（Android 17） | skyward-v0.5.2-lapis-OS4.0.2.0.XPPCNXM.img |
+| 系统 | 文件名 | 壁纸 |
+|---|---|---|
+| HyperOS 3.0（Android 16） | skyward-v0.5.2-lapis-OS3.0.307.0.WPPCNXM.img | 伊吹风子 |
+| HyperOS 4.0（Android 17） | skyward-v0.5.2-lapis-OS4.0.2.0.XPPCNXM.img | 冈崎汐 |
 
 这台是 Virtual A/B（ro.virtual_ab.enabled=true，vendor_boot_a / vendor_boot_b 各一份），
 系统这次跑在 a、下次可能在 b，槽位要现读，不能写死：
