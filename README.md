@@ -50,8 +50,15 @@ OS 后面接的是手机当前系统的版本号：3.0 用 OS3.0.307.0.WPPCNXM�
 - OTA 切槽之后 Skyward 就不在新槽里了，得重刷。刷之前重新读一次
   ro.build.version.release，确认用的是对应那份镜像。
 
-**不要**刷 recovery，这台机器没有那个分区。回滚要自备**同版本**原厂 vendor_boot.img，
-发布里不含原厂镜像。
+**不要**刷 recovery，这台机器没有那个分区。回滚要自备**与手机系统同版本**的原厂
+vendor_boot.img（3.0 配 OS3.0.307.0.WPPCNXM，4.0 配 OS4.0.2.0.XPPCNXM），发布里不含
+原厂镜像。最省事的办法是刷之前先备一份，从当前活动槽 dd 出来：
+
+```
+adb shell su -c "dd if=/dev/block/by-name/vendor_boot_b of=/data/local/tmp/stock.img bs=4M"
+adb shell su -c "chmod 644 /data/local/tmp/stock.img"
+adb pull /data/local/tmp/stock.img
+```
 
 ## 状态
 

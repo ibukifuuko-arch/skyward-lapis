@@ -128,5 +128,23 @@ adb shell su -c "dd if=/dev/block/by-name/vendor_boot_b bs=4M count=16 2>/dev/nu
 adb reboot recovery
 ```
 
-刷完回读一次，哈希和本地一致再重启。刷坏了的回滚办法是从手机活动槽
-dd 出原厂镜像备份——动手之前先备一份，成本很低。
+刷完回读一次，哈希和本地一致再重启。
+
+## 回滚
+
+动手之前先把自己的原厂 vendor_boot 备一份，从当前活动槽 dd 出来：
+
+```bash
+adb shell su -c "dd if=/dev/block/by-name/vendor_boot_b of=/data/local/tmp/stock.img bs=4M"
+adb shell su -c "chmod 644 /data/local/tmp/stock.img"
+adb pull /data/local/tmp/stock.img
+```
+
+出问题时刷回去：
+
+```bash
+fastboot flash vendor_boot_<a 或 b> <原厂 vendor_boot.img>
+```
+
+备份必须来自**与手机当前系统同版本**的槽。3.0 的原厂镜像刷到 4.0 上起不来，
+反过来也一样——分片布局和 platform 里的内容都跟着系统变。
