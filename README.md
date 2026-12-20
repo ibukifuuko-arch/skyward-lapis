@@ -2,7 +2,8 @@
 
 Skyward is an Android recovery written in Rust by [kirklin](https://github.com/kirklin/skyward).
 This repository is how it was brought to the REDMI Note 15 Pro 5G — codename lapis,
-MediaTek MT6878 (Dimensity 7400-Ultra), Android 16, HyperOS OS3.0.307.0.WPPCNXM.
+MediaTek MT6878 (Dimensity 7400-Ultra). 起手时是 Android 16 / HyperOS
+OS3.0.307.0.WPPCNXM，升级到 Android 17 / HyperOS OS4.0.2.0.XPPCNXM 之后两代各留了一份镜像。
 
 The phone has no recovery partition. Its recovery ramdisk is a fragment named recovery
 inside vendor_boot (boot image header v4), so Skyward is packed into that fragment and
@@ -24,21 +25,28 @@ upstream's own style and language.
 （Android 17）的 vendor 分区不一样，混用会让 /data 解不开。选哪份只看手机现在
 跑的系统版本，两份功能完全相同，差异和处理办法见 [docs/versions.md](docs/versions.md)。
 
+| 系统 | 文件名 |
+|---|---|
+| HyperOS 3.0（Android 16） | skyward-v0.5.2-lapis-OS3.0.307.0.WPPCNXM.img |
+| HyperOS 4.0（Android 17） | skyward-v0.5.2-lapis-OS4.0.2.0.XPPCNXM.img |
+
 这台是 Virtual A/B（ro.virtual_ab.enabled=true，vendor_boot_a / vendor_boot_b 各一份），
 系统这次跑在 a、下次可能在 b，槽位要现读，不能写死：
 
 ```
 fastboot getvar current-slot
-fastboot flash vendor_boot_<a 或 b> skyward-v0.5.2-lapis-OS3.0.307.0.WPPCNXM.img
+fastboot flash vendor_boot_<a 或 b> skyward-v0.5.2-lapis-OS<系统版本>.img
 fastboot reboot recovery
 ```
+
+OS 后面接的是手机当前系统的版本号：3.0 用 OS3.0.307.0.WPPCNXM，
+4.0 用 OS4.0.2.0.XPPCNXM。刷错了版本，系统版本不对、/data 解不开。
 
 - 有没有待合并的 OTA，只有 fastbootd 问得出来：fastboot reboot fastboot，再
   fastboot getvar snapshot-update-status（none / snapshot / merging）。bootloader 里同一个
   变量回空值。真有的话重启会切槽，刷当前槽等于白刷。fastbootd 里也能直接刷 vendor_boot。
-- 两个槽都刷只在一个前提下成立：两边 ro.build.version.incremental 都是
-  OS3.0.307.0.WPPCNXM。镜像的 platform 分片是原厂的（system/bin/recovery、init.rc），
-  配另一版系统会解不开 /data。
+- 两个槽都刷只在一个前提下成立：两边的系统版本一样。镜像的 platform 分片是
+  原厂的（system/bin/recovery、init.rc），配另一版系统会解不开 /data。
 - OTA 切槽之后 Skyward 就不在新槽里了，得重刷。刷之前重新读一次
   ro.build.version.release，确认用的是对应那份镜像。
 

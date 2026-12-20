@@ -7,8 +7,8 @@ vendor 分区的内容不一样，所以 Skyward 的镜像也跟着分成了两�
 
 | 系统 | 镜像 | sha256 |
 |---|---|---|
-| HyperOS 3.0（Android 16） | out/vendor_boot_skyward_v42_hyperos3.img | a460dff9c3742ddedef9c6ce09ec6612c25cdabfe9562dbde42d4a08ce36f0aa |
-| HyperOS 4.0（Android 17） | out/vendor_boot_skyward_v43_hyperos4.img | 2f5a00b31a82121532aced9e02ec5402dc448cba70b414616cd84a5cfba4b618 |
+| HyperOS 3.0（Android 16） | skyward-v0.5.2-lapis-OS3.0.307.0.WPPCNXM.img | a460dff9c3742ddedef9c6ce09ec6612c25cdabfe9562dbde42d4a08ce36f0aa |
+| HyperOS 4.0（Android 17） | skyward-v0.5.2-lapis-OS4.0.2.0.XPPCNXM.img | 2f5a00b31a82121532aced9e02ec5402dc448cba70b414616cd84a5cfba4b618 |
 
 两份都是 67,108,864 字节，都含全部功能（壁纸、锁屏、卡片半透明、Root
 模块管理、备份校验、增量复用）。功能上没有取舍，区别只在底部 vendor 的差异。
