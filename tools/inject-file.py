@@ -116,11 +116,20 @@ def main():
                 print(f"覆盖 {inside}（{len(data)} 字节）")
                 break
         else:
-            at = trailer_at
+            # 放在同一个目录里已经有的条目之后：cpio 要父目录先出现，
+            # 解包时才能把文件落进去。按名字排序会插到别的目录中间。
+            parent = inside.rsplit("/", 1)[0] if "/" in inside else ""
+            prefix = parent + "/" if parent else ""
+            at = None
             for name, start, _, _, _ in items:
-                if name > inside:
+                if name.startswith(prefix) and name != parent:
                     at = start
-                    break
+            if at is None:
+                at = trailer_at
+                for name, start, _, _, _ in items:
+                    if name > inside:
+                        at = start
+                        break
             body = entry(inside, 0o100644, data)
             cpio[at:at] = body
             items, trailer_at = scan(cpio)

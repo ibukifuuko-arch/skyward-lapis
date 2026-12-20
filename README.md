@@ -20,6 +20,10 @@ upstream's own style and language.
 
 在真机上验证过的整块 vendor_boot 镜像在 [Releases](https://github.com/ibukifuuko-arch/skyward-lapis/releases/tag/v0.5.2-lapis)，附 SHA256SUMS。
 
+**系统升过级，镜像分成了两份。** HyperOS 3.0（Android 16）和 HyperOS 4.0
+（Android 17）的 vendor 分区不一样，混用会让 /data 解不开。选哪份只看手机现在
+跑的系统版本，两份功能完全相同，差异和处理办法见 [docs/versions.md](docs/versions.md)。
+
 这台是 Virtual A/B（ro.virtual_ab.enabled=true，vendor_boot_a / vendor_boot_b 各一份），
 系统这次跑在 a、下次可能在 b，槽位要现读，不能写死：
 
@@ -35,7 +39,8 @@ fastboot reboot recovery
 - 两个槽都刷只在一个前提下成立：两边 ro.build.version.incremental 都是
   OS3.0.307.0.WPPCNXM。镜像的 platform 分片是原厂的（system/bin/recovery、init.rc），
   配另一版系统会解不开 /data。
-- OTA 切槽之后 Skyward 就不在新槽里了，得重刷。
+- OTA 切槽之后 Skyward 就不在新槽里了，得重刷。刷之前重新读一次
+  ro.build.version.release，确认用的是对应那份镜像。
 
 **不要**刷 recovery，这台机器没有那个分区。回滚要自备**同版本**原厂 vendor_boot.img，
 发布里不含原厂镜像。
